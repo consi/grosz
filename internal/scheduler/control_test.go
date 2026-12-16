@@ -130,6 +130,20 @@ func newTestScheduler(t *testing.T, mock Charger) (*Scheduler, *store.Store) {
 		log:      slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError})),
 		notifyCh: make(chan struct{}, 1),
 	}
+	// Debounce timers armed by a test must not fire into a later test (they
+	// read the shared test clock that the next test replaces).
+	t.Cleanup(func() {
+		s.modeDebounceMu.Lock()
+		if s.modeDebounceTimer != nil {
+			s.modeDebounceTimer.Stop()
+		}
+		s.modeDebounceMu.Unlock()
+		s.debounceMu.Lock()
+		if s.debounceTimer != nil {
+			s.debounceTimer.Stop()
+		}
+		s.debounceMu.Unlock()
+	})
 	return s, st
 }
 
