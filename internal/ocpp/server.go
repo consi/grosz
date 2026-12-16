@@ -72,6 +72,12 @@ type Server struct {
 	txnEndedHook   TransactionEndedHook
 	nextTxnID      atomic.Int64
 	lastPurge      time.Time
+
+	// Power edges per transaction (chart start/stop markers follow real
+	// charging, not session start/stop: sessions stay open while paused).
+	edgeMu      sync.Mutex
+	txnCharging map[int]bool
+	txnMetered  map[int]bool
 }
 
 // NewServer creates a new OCPP Central System server.

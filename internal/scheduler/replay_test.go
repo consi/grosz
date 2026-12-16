@@ -2,6 +2,7 @@ package scheduler
 
 import (
 	"bufio"
+	"math"
 	"os"
 	"path/filepath"
 	"sort"
@@ -163,6 +164,8 @@ func TestReplayHistory(t *testing.T) {
 		return out
 	}
 
+	live := os.Getenv("GROSZ_REPLAY_LIVE") == "1"
+	flips := 0
 	soc := at(socEv, start, 80)
 	var cost, kwh, low20 float64
 	var unplugSoC []float64
@@ -207,12 +210,21 @@ func TestReplayHistory(t *testing.T) {
 			}
 			daily = sum / 100 * capKWh / (float64(k-a) / 96)
 		}
-		if t.Minute() == 0 || prev == nil || (k > 0 && !plug[k-1]) {
-			prev, _ = Plan(PlanInput{
+		if live || t.Minute() == 0 || prev == nil || (k > 0 && !plug[k-1]) {
+			in := PlanInput{
 				Now: t, Loc: loc, Rates: known, SoC: soc, BatteryKWh: capKWh, Efficiency: eff, PowerW: wallKW * 1000,
 				NormalTarget: 80, CarLimit: lim, Floor: 15, Safe: 50, DepartureH: 7,
 				CheapFillPrice: 0.45, CheapFillSoC: 100, PluggedNow: true, PlugPattern: pat, DailyKWh: daily, Prev: prev,
-			})
+			}
+			if live { // settings on the live instance (2026-12), re-planned every step
+				in.Safe, in.MaxPrice, in.CheapFillPrice, in.CheapFillSoC, in.PowerW = 60, 1.25, 0.23, 80, 10800
+				in.SoC = math.Floor(soc) // the car reports whole percents
+			}
+			was := activeAutoWindow(prev, t)
+			prev, _ = Plan(in)
+			if len(was) > 0 && len(activeAutoWindow(prev, t)) == 0 && soc < lim-1 {
+				flips++ // the window being charged was dropped below target
+			}
 		}
 		capSoC := lim
 		charging := false
@@ -240,7 +252,7 @@ func TestReplayHistory(t *testing.T) {
 			below60++
 		}
 	}
-	t.Logf("days %.0f  cost %.0f PLN  %.0f kWh  avg %.3f  unplug mean %.0f p10 %.0f  <60 %.0f%%  hours<20 %.0f",
+	t.Logf("days %.0f  cost %.0f PLN  %.0f kWh  avg %.3f  unplug mean %.0f p10 %.0f  <60 %.0f%%  hours<20 %.0f  window drops %d",
 		end.Sub(start).Hours()/24, cost, kwh, cost/kwh, sum/float64(len(unplugSoC)),
-		unplugSoC[len(unplugSoC)/10], 100*float64(below60)/float64(len(unplugSoC)), low20)
+		unplugSoC[len(unplugSoC)/10], 100*float64(below60)/float64(len(unplugSoC)), low20, flips)
 }

@@ -1,7 +1,7 @@
 import type { Translations } from './index';
 
 const lv: Translations = {
-  'charger.statePausedGap': 'Apturēts (plānots pārtraukums)',
+  'charger.statePausedGap': 'Apturēts (gaida grafiku)',
   'charger.mode': 'Uzlādes režīms',
   'price.percentileLower': 'Zaļās robežas procentile',
   'price.percentileUpper': 'Sarkanās robežas procentile',
@@ -13,7 +13,6 @@ const lv: Translations = {
   'schedule.automatic': 'Automātiski',
   'schedule.more': 'Citas darbības',
   'schedule.automaticSkipped': 'Automātiskā uzlāde izlaista: {reason}',
-  'schedule.deferred': 'Pašreizējā uzlādes sesija ir aizsargāta. Logu izmaiņas stāsies spēkā pēc tās beigām.',
   'schedule.debounce': 'Logu izmaiņas tiek piemērotas pēc 5 sekundēm.',
   'schedule.maxPower': 'Uzlāde notiek ar iestatīto maksimālo jaudu.',
   'price.scheduleVisible': 'Plānot uzlādi redzamajam periodam',
@@ -63,8 +62,8 @@ const lv: Translations = {
   'passkey.failed': 'Re\u0123istr\u0101cija neizdev\u0101s',
 
   // Charger Status
-  'charger.heading': 'L\u0101d\u0113t\u0101ja statuss',
-  'charger.modeOff': 'Izsl\u0113gt',
+  'charger.heading': 'Lādētājs',
+  'charger.modeOff': 'Pauze',
   'charger.modeSchedule': 'Grafiks',
   'charger.modeForce': 'T\u016bl\u012bt',
   'charger.noChargers': 'Nav pievienotu l\u0101d\u0113t\u0101ju',
@@ -103,12 +102,12 @@ const lv: Translations = {
   'price.removeBlock': 'Noņemt bloķēšanu {range}',
 
   // Grid Status
-  'grid.heading': 'T\u012bkla statuss',
+  'grid.heading': 'Tīkls',
   'grid.noData': 'Nav skait\u012bt\u0101ja datu',
   'grid.phase': 'F\u0101ze {n}',
 
   // Car Status
-  'car.heading': 'Transportl\u012bdzek\u013ca statuss',
+  'car.heading': 'Auto',
   'car.noData': 'Nav transportl\u012bdzek\u013ca datu',
   'car.vehicle': 'Transportl\u012bdzeklis',
   'car.range': 'Nobraukums',
@@ -136,7 +135,6 @@ const lv: Translations = {
   'car.chargeLimitSaved': 'Saglabāts',
   'car.chargeLimitError': 'Neizdevās atjaunināt uzlādes ierobežojumu',
   'camera.label': 'Auto tiešraides skats no kameras',
-  'camera.live': 'Tiešraide',
   'camera.connecting': 'Savienojas ar kameru…',
   'camera.unavailable': 'Kamera nav pieejama',
   'camera.unsupported': 'Šī pārlūkprogramma nevar atskaņot kameras straumi',
@@ -171,11 +169,6 @@ const lv: Translations = {
   'schedule.chargeNow': 'Lādēt tagad {hours} h',
   'schedule.skipTonight': 'Izlaist šo nakti',
   'schedule.skipTonightHint': 'Bloķē uzlādi līdz {time}',
-  'schedule.profile.inSync': 'Lādētāja profils: sinhronizēts',
-  'schedule.profile.pending': 'Lādētāja profils: gaida',
-  'schedule.profile.limited': 'Lādētāja profils: gaida (rakstīšanas ierobežojums)',
-  'schedule.profile.writes': 'Profila ieraksti pēdējā stundā: {writes}/{budget}',
-  'schedule.profile.paused': 'Sesija apturēta līdz nākamajam blokam',
   'schedule.start': 'Sākums',
   'schedule.end': 'Beigas',
   'schedule.save': 'Saglabāt',
@@ -256,7 +249,7 @@ const lv: Translations = {
   'console.open': 'OCPP konsole',
   'console.openButton': 'Atvērt',
   'console.title': 'OCPP konsole',
-  'console.warning': 'Komandas tiek sūtītas īstajam lādētājam. Reset, ChangeAvailability, SetChargingProfile un līdzīgi pieprasījumi ietekmē uzlādi, un Zappi pieņem tikai 24 profila ierakstus stundā.',
+  'console.warning': 'Komandas tiek sūtītas īstajam lādētājam. Reset, ChangeAvailability, SetChargingProfile un līdzīgi pieprasījumi ietekmē uzlādi. myenergi mākonis noraida profilus ar pauzi pirms uzlādes perioda, un Zappi pieņem ne vairāk kā 24 profila ierakstus stundā.',
   'console.filter': 'Filtrēt ziņas',
   'console.filterPlaceholder': 'Filtrēt pēc darbības vai satura',
   'console.hideAction': 'Slēpt {action}',
@@ -399,6 +392,23 @@ const lv: Translations = {
   'renault.tfaSuccess': 'Verificēts. MyRenault aptauja atsākta.',
   'renault.reauthBanner': 'MyRenault nepieciešama atkārtota verifikācija',
   'renault.reauthFix': 'Verificēt',
+  'apply.applied': 'Lādētājs atjaunināts {time}',
+  'apply.sending': 'Sūta uz lādētāju…',
+  'apply.refused': 'Lādētājs noraidīja izmaiņu, atkārtots mēģinājums {time}',
+  'apply.timeout': 'Lādētājs neatbild, atkārtots mēģinājums {time}',
+  'apply.rateLimited': 'Sasniegts izmaiņu limits, tiks piemērots {time}',
+  'apply.attention': 'Lādētājs neievēro grafiku. Ja tas turpinās, pievienojiet kabeli no jauna.',
+  'apply.chargingUntil': 'Uzlāde atļauta līdz {time}',
+  'apply.chargingNow': 'Uzlāde atļauta',
+  'apply.pausedUntil': 'Apturēts līdz {time}',
+  'apply.paused': 'Apturēts',
+  'apply.writes': 'Lādētāja izmaiņas pēdējā stundā: {writes}/{budget}',
+  'mode.error': 'Neizdevās mainīt režīmu: {error}',
+  'settings.eagerSession': 'Atvērt sesiju pievienojot',
+  'settings.eagerSessionHelp': 'Uzreiz pēc auto pievienošanas sāk apturētu uzlādes sesiju. Lādētājs pats sāks plānotajā laikā, pat ja grosz vai internets nedarbojas.',
+  'apply.waitingCar': 'Gaida, līdz auto apstiprinās pievienošanu',
+  'apply.carUnplugged': 'Auto ziņo, ka nav pievienots: netiek sākts',
+  'settings.requirePlugCheckHelp': 'Uzlāde sākas tikai tad, kad pats auto pēc šīs pievienošanas ziņo, ka ir pievienots. Cits auto pie lādētāja nekad nesaņem sākšanu.',
 };
 
 export default lv;

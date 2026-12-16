@@ -2,6 +2,8 @@ package scheduler
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
 	"sort"
 	"strconv"
 	"strings"
@@ -12,41 +14,60 @@ import (
 	"github.com/consi/grosz/internal/events"
 )
 
-// Zappi profile writes are scarce. myenergi documents 24 memory writes per
-// 60 minutes, but on the live charger (2026-11-16) only ~1 write per hour got
-// through, and refused attempts appear to extend the lockout. So the charger
-// is written to lazily:
+// The charger only ever holds what matters right now (see the 2026-12-16
+// investigation): the myenergi cloud refuses every profile with a 0 W period
+// before a charge period ("InternalError - Not enough slots"), and accepts
+// [0] and [P, 0] reliably. So grosz never sends future charge windows:
 //
-//   - grosz remembers what the charger holds (installedProfile, persisted)
-//     and compares it with the plan. A write happens only when the two would
-//     make the charger behave differently, and only profileWriteLead before
-//     that moment, so replans in between collapse into one write (or none).
-//   - One profile serves as both plan and hold: block power during blocks,
-//     0 W in gaps and for profileValidity after the last block, so a
-//     plugged-in car stays paused without a separate daily hold write.
-//   - Nothing is written while no car is plugged in, and the profile is not
-//     cleared on unplug; it is cleared only when a force session needs power
-//     the profile would deny.
-//   - At most profileWriteBudget writes per rolling window, spaced at least
-//     profileWriteSpacing apart; a refusal backs off profileRefusedBackoff.
-//     Budget and backoff are persisted, so restarts and deploys can't reset
-//     them.
+//   - a window is active: [P from the top of the hour, 0 W from its end],
+//     valid until the next planned start;
+//   - nothing should charge now: [0 W], valid until the next planned start.
+//
+// The Zappi follows the stored profile on its own: it pauses at the end of
+// P and resumes the moment validTo passes. So the hold expiring at the next
+// start makes the charger resume there by itself, and one write per window
+// is enough. Editing anything after the next start costs no write.
+//
+// A write happens only when the profile on the charger would behave
+// differently from the profile wanted now, and only profileWriteLead before
+// that moment. Writes are budgeted; user actions get their own share.
 const (
-	profileWriteBudget      = 2
-	profileWriteWindow      = 60 * time.Minute
-	profileWriteSpacing     = 20 * time.Minute
-	profileRefusedBackoff   = 60 * time.Minute
+	profileWriteBudget      = 6                // all writes per rolling window (Zappi: 24 slot writes / 60 min)
+	profileAutoBudget       = 3                // plan-driven writes; the rest is kept for user actions
+	profileWriteWindow      = 60 * time.Minute //
+	profileUrgentSpacing    = 2 * time.Minute  // automatic writes that matter now
+	profileWriteSpacing     = 10 * time.Minute // automatic writes that matter later
+	profileNoReplyRetry     = 2 * time.Minute  // no answer: outcome unknown, retry soon
 	profileTransportBackoff = 2 * time.Minute  // not delivered (no client): retry soon, nothing counted
 	profileWriteLead        = 30 * time.Minute // write this long before the charger would act wrongly
-	profileValidity         = 48 * time.Hour   // 0 W hold after the last block
-	maxProfileBlocks        = 10               // ≤ 2*10+2 schedule periods (Zappi has 84 slots)
+	profileHoldValidity     = 48 * time.Hour   // longest hold / tail
+	forceWindow             = 24 * time.Hour   // Force encodes P for this long, renewed before it ends
+	minHold                 = 2 * time.Minute  // a pause shorter than this is not worth a write
+	userPriority            = 2 * time.Minute  // after a user action its writes skip spacing/backoff
+	urgentWithin            = 2 * time.Minute  // a divergence this close counts as "now"
 
 	settingProfileInstalled = "scheduler.profile_installed"     // JSON installedProfile
-	settingProfileWrites    = "scheduler.profile_writes"        // unix seconds of recent attempts, comma separated
+	settingProfileWrites    = "scheduler.profile_writes"        // "unix" or "unix:u" (user), comma separated
 	settingProfileBackoff   = "scheduler.profile_backoff_until" // unix seconds
 	settingProfileFailures  = "scheduler.profile_failures"
 	settingProfileHashOld   = "scheduler.profile_hash" // pre-lazy-write key, dropped on start
+	settingProfileSchema    = "scheduler.profile_schema"
+	profileSchema           = "2"
 )
+
+// profileRefusedBackoff is the retry delay after consecutive refusals.
+var profileRefusedBackoff = []time.Duration{time.Minute, 2 * time.Minute, 5 * time.Minute, 10 * time.Minute}
+
+func refusedBackoff(failures int) time.Duration {
+	i := failures - 1
+	if i < 0 {
+		i = 0
+	}
+	if i >= len(profileRefusedBackoff) {
+		i = len(profileRefusedBackoff) - 1
+	}
+	return profileRefusedBackoff[i]
+}
 
 // unlimited is the limit of a charger without an active profile.
 const unlimited = -1.0
@@ -81,14 +102,23 @@ func futureBlocks(sched *Schedule, now time.Time) []chargeBlock {
 	return out
 }
 
-// profileBlocks is what the charger profile can encode: the first
-// maxProfileBlocks future blocks.
-func profileBlocks(sched *Schedule, now time.Time) []chargeBlock {
-	b := futureBlocks(sched, now)
-	if len(b) > maxProfileBlocks {
-		b = b[:maxProfileBlocks]
+// planWindows merges the plan's future blocks into charge windows; gaps
+// shorter than minHold are bridged (a pause that short is not worth a write).
+func planWindows(sched *Schedule, now time.Time) []chargeBlock {
+	var out []chargeBlock
+	for _, b := range futureBlocks(sched, now) {
+		if n := len(out); n > 0 && b.Start.Sub(out[n-1].End) < minHold {
+			if b.End.After(out[n-1].End) {
+				out[n-1].End = b.End
+			}
+			if b.Power > out[n-1].Power {
+				out[n-1].Power = b.Power
+			}
+			continue
+		}
+		out = append(out, b)
 	}
-	return b
+	return out
 }
 
 // blocksLimitAt is the plan's limit at t: block power inside a block, else 0.
@@ -113,14 +143,18 @@ func hasFutureCharge(sched *Schedule) bool {
 	return false
 }
 
-// installedProfile is grosz's record of what the charger holds.
+// installedProfile is grosz's record of what the charger holds (and, built by
+// wantedProfile, of what it should hold).
 type installedProfile struct {
-	// State: "plan" (our TxDefaultProfile), "none" (cleared), "" (unknown:
-	// never written, charger rebooted, or written from the OCPP console).
+	// State: "plan" (our TxDefaultProfile), "none" (no active profile:
+	// unlimited), "" (unknown: never written, charger rebooted, no reply,
+	// or written from the OCPP console).
 	State  string        `json:"state"`
 	From   time.Time     `json:"from,omitempty"`
 	To     time.Time     `json:"to,omitempty"`
-	Blocks []chargeBlock `json:"blocks,omitempty"`
+	Blocks []chargeBlock `json:"blocks,omitempty"` // at most one, starting at From
+	// WrittenAt is when the charger accepted it (zero for a wanted profile).
+	WrittenAt time.Time `json:"writtenAt,omitempty"`
 }
 
 // limitAt is the power the installed profile allows at t.
@@ -131,10 +165,77 @@ func (p installedProfile) limitAt(t time.Time) float64 {
 	return blocksLimitAt(p.Blocks, t)
 }
 
+// allowsAt reports whether the profile lets the car charge at t.
+func (p installedProfile) allowsAt(t time.Time) bool { return p.limitAt(t) != 0 }
+
+// sameLimit: what matters to the car is charge or pause. Any positive limit
+// and "no profile" both mean charge (the charger runs at full power without
+// a profile), so they are equivalent.
+func sameLimit(a, b float64) bool {
+	if a == 0 || b == 0 {
+		return a == b
+	}
+	return true
+}
+
+// desired is what the charger should do from now on.
+type desired struct {
+	Allow     bool      `json:"allow"`
+	AllowEnd  time.Time `json:"allowEnd,omitempty"`  // end of the active window
+	NextStart time.Time `json:"nextStart,omitempty"` // next planned start (zero: none)
+	PowerW    float64   `json:"powerW,omitempty"`
+	Source    string    `json:"source"` // schedule | force | off
+}
+
+// deriveDesired maps mode + plan onto the charger's next behaviour.
+func deriveDesired(mode string, sched *Schedule, powerW float64, now time.Time) desired {
+	switch mode {
+	case "off":
+		return desired{Source: "off"}
+	case "force":
+		return desired{Allow: true, AllowEnd: now.Add(forceWindow), PowerW: powerW, Source: "force"}
+	}
+	d := desired{Source: "schedule"}
+	wins := planWindows(sched, now)
+	for i, w := range wins {
+		if w.Start.Sub(now) < minHold { // active now (or about to start)
+			d.Allow, d.AllowEnd, d.PowerW = true, w.End, w.Power
+			if i+1 < len(wins) {
+				d.NextStart = wins[i+1].Start
+			}
+			return d
+		}
+		d.NextStart = w.Start
+		return d
+	}
+	return d
+}
+
+// wantedProfile is the only profile grosz sends for d: [P, 0] or [0].
+func wantedProfile(d desired, now time.Time) installedProfile {
+	anchor := now.Truncate(time.Hour)
+	if d.Allow {
+		to := d.AllowEnd.Add(profileHoldValidity)
+		if d.Source == "force" {
+			to = d.AllowEnd.Add(time.Minute) // then no profile: also "charge"
+		}
+		if !d.NextStart.IsZero() {
+			to = d.NextStart
+		}
+		return installedProfile{State: "plan", From: anchor, To: to,
+			Blocks: []chargeBlock{{Start: anchor, End: d.AllowEnd, Power: d.PowerW}}}
+	}
+	to := now.Add(profileHoldValidity)
+	if !d.NextStart.IsZero() && d.NextStart.Before(to) {
+		to = d.NextStart
+	}
+	return installedProfile{State: "plan", From: anchor, To: to}
+}
+
 // divergence returns the first moment from now on where the installed
-// profile would make the charger behave differently from the plan blocks
-// (block power in blocks, 0 W otherwise). ok=false: they agree throughout.
-func divergence(ip installedProfile, blocks []chargeBlock, now time.Time) (time.Time, bool) {
+// profile would make the charger behave differently from want (charge vs
+// pause). ok=false: they agree throughout.
+func divergence(ip, want installedProfile, now time.Time) (time.Time, bool) {
 	if ip.State == "" {
 		return now, true
 	}
@@ -144,79 +245,70 @@ func divergence(ip installedProfile, blocks []chargeBlock, now time.Time) (time.
 			points = append(points, t)
 		}
 	}
-	for _, b := range blocks {
-		add(b.Start)
-		add(b.End)
-	}
-	for _, b := range ip.Blocks {
-		add(b.Start)
-		add(b.End)
-	}
-	if ip.State == "plan" {
-		add(ip.From)
-		add(ip.To)
+	for _, p := range []installedProfile{ip, want} {
+		if p.State != "plan" {
+			continue
+		}
+		add(p.From)
+		add(p.To)
+		for _, b := range p.Blocks {
+			add(b.Start)
+			add(b.End)
+		}
 	}
 	sort.Slice(points, func(i, j int) bool { return points[i].Before(points[j]) })
 	for _, t := range points {
-		if ip.limitAt(t) != blocksLimitAt(blocks, t) {
+		if !sameLimit(ip.limitAt(t), want.limitAt(t)) {
 			return t, true
 		}
 	}
 	return time.Time{}, false
 }
 
-// buildProfile encodes blocks as one absolute TxDefaultProfile: block power
-// during blocks, 0 W before, between and for profileValidity after them. The
-// zero periods pause an open transaction (SuspendedEVSE) instead of ending
-// it, which Zappi would otherwise leave in Finishing until re-plug. With no
-// blocks it is a plain 0 W hold.
-func buildProfile(blocks []chargeBlock, now time.Time) (*types.ChargingProfile, installedProfile) {
-	anchor := now.Truncate(time.Hour)
-	if len(blocks) > 0 && blocks[0].Start.Before(anchor) {
-		anchor = blocks[0].Start
+var errProfileShape = errors.New("profile shape not allowed")
+
+// buildProfile encodes want as one absolute TxDefaultProfile. Only [0] and
+// [P, 0] (P at startPeriod 0) are allowed: anything else is refused by the
+// myenergi cloud and must never be sent.
+func buildProfile(want installedProfile) (*types.ChargingProfile, error) {
+	if want.State != "plan" || len(want.Blocks) > 1 {
+		return nil, errProfileShape
 	}
 	var periods []types.ChargingSchedulePeriod
-	cursor := anchor
-	for _, bl := range blocks {
-		if bl.Start.After(cursor) {
-			periods = append(periods, types.ChargingSchedulePeriod{StartPeriod: int(cursor.Sub(anchor).Seconds()), Limit: 0})
+	if len(want.Blocks) == 1 {
+		b := want.Blocks[0]
+		if !b.Start.Equal(want.From) || b.Power <= 0 || !b.End.After(b.Start) {
+			return nil, errProfileShape
 		}
-		periods = append(periods, types.ChargingSchedulePeriod{StartPeriod: int(bl.Start.Sub(anchor).Seconds()), Limit: bl.Power})
-		cursor = bl.End
+		periods = append(periods,
+			types.ChargingSchedulePeriod{StartPeriod: 0, Limit: b.Power},
+			types.ChargingSchedulePeriod{StartPeriod: int(b.End.Sub(want.From).Seconds()), Limit: 0})
+	} else {
+		periods = append(periods, types.ChargingSchedulePeriod{StartPeriod: 0, Limit: 0})
 	}
-	periods = append(periods, types.ChargingSchedulePeriod{StartPeriod: int(cursor.Sub(anchor).Seconds()), Limit: 0})
-	end := cursor
-	if now.After(end) {
-		end = now
-	}
-	validTo := end.Add(profileValidity)
-
-	profile := &types.ChargingProfile{
+	return &types.ChargingProfile{
 		ChargingProfileId:      1,
 		StackLevel:             0,
 		ChargingProfilePurpose: types.ChargingProfilePurposeTxDefaultProfile,
 		ChargingProfileKind:    types.ChargingProfileKindAbsolute,
-		ValidFrom:              types.NewDateTime(anchor),
-		ValidTo:                types.NewDateTime(validTo),
+		ValidFrom:              types.NewDateTime(want.From),
+		ValidTo:                types.NewDateTime(want.To),
 		ChargingSchedule: &types.ChargingSchedule{
 			ChargingRateUnit:       types.ChargingRateUnitWatts,
 			ChargingSchedulePeriod: periods,
-			StartSchedule:          types.NewDateTime(anchor),
+			StartSchedule:          types.NewDateTime(want.From),
 		},
-	}
-	rec := installedProfile{State: "plan", From: anchor, To: validTo, Blocks: append([]chargeBlock(nil), blocks...)}
-	return profile, rec
+	}, nil
 }
 
-// BuildPlanProfile returns the profile for sched's future blocks, or nil when
-// nothing is planned.
-func BuildPlanProfile(sched *Schedule) *types.ChargingProfile {
+// BuildPlanProfile returns the profile grosz would send now for sched in
+// schedule mode (debug / tests).
+func BuildPlanProfile(sched *Schedule, powerW float64) *types.ChargingProfile {
 	now := timeNow()
-	blocks := profileBlocks(sched, now)
-	if len(blocks) == 0 {
+	p, err := buildProfile(wantedProfile(deriveDesired("schedule", sched, powerW, now), now))
+	if err != nil {
 		return nil
 	}
-	p, _ := buildProfile(blocks, now)
 	return p
 }
 
@@ -242,10 +334,28 @@ func (s *Scheduler) setInstalled(ip installedProfile) {
 }
 
 // loadProfileState restores the installed profile, write log and backoff.
+// Records from before schema 2 are migrated: "none" came from a Clear that
+// does not release a held session, and multi-block or leading-gap records
+// describe shapes the charger never accepted, so both become unknown; the
+// old 60 min backoff is dropped.
 func (s *Scheduler) loadProfileState() {
 	var ip installedProfile
 	if raw := s.store.GetDefault(settingProfileInstalled, ""); raw != "" {
 		_ = json.Unmarshal([]byte(raw), &ip)
+	}
+	if s.store.GetDefault(settingProfileSchema, "") != profileSchema {
+		was := ip.State
+		valid := ip.State == "plan" && len(ip.Blocks) <= 1 &&
+			(len(ip.Blocks) == 0 || ip.Blocks[0].Start.Equal(ip.From))
+		if !valid {
+			ip = installedProfile{}
+			_ = s.store.Set(settingProfileInstalled, "")
+		}
+		_ = s.store.Set(settingProfileBackoff, "")
+		_ = s.store.Set(settingProfileFailures, "0")
+		_ = s.store.Set(settingProfileSchema, profileSchema)
+		s.events.Info(events.ActionProfileMigrate, map[string]any{"was": was},
+			map[string]any{"state": ip.State, "schema": profileSchema})
 	}
 	s.installedProf = ip
 	if sec, err := strconv.ParseInt(s.store.GetDefault(settingProfileBackoff, ""), 10, 64); err == nil {
@@ -255,50 +365,74 @@ func (s *Scheduler) loadProfileState() {
 	_ = s.store.Set(settingProfileHashOld, "")
 }
 
-// recentProfileWrites returns write timestamps inside the budget window,
+type profileWrite struct {
+	at   time.Time
+	user bool
+}
+
+// recentProfileWrites returns write attempts inside the budget window,
 // loaded from the store so restarts and deploys can't reset the budget.
-func (s *Scheduler) recentProfileWrites(now time.Time) []time.Time {
-	var out []time.Time
+func (s *Scheduler) recentProfileWrites(now time.Time) []profileWrite {
+	var out []profileWrite
 	for _, f := range strings.Split(s.store.GetDefault(settingProfileWrites, ""), ",") {
-		sec, err := strconv.ParseInt(strings.TrimSpace(f), 10, 64)
+		f = strings.TrimSpace(f)
+		user := strings.HasSuffix(f, ":u")
+		sec, err := strconv.ParseInt(strings.TrimSuffix(f, ":u"), 10, 64)
 		if err != nil {
 			continue
 		}
 		if t := time.Unix(sec, 0); now.Sub(t) < profileWriteWindow {
-			out = append(out, t)
+			out = append(out, profileWrite{at: t, user: user})
 		}
 	}
 	return out
 }
 
-func (s *Scheduler) recordProfileWrite(now time.Time) {
-	writes := append(s.recentProfileWrites(now), now)
+func (s *Scheduler) recordProfileWrite(now time.Time, user bool) {
+	writes := append(s.recentProfileWrites(now), profileWrite{at: now, user: user})
 	parts := make([]string, len(writes))
-	for i, t := range writes {
-		parts[i] = strconv.FormatInt(t.Unix(), 10)
+	for i, w := range writes {
+		parts[i] = strconv.FormatInt(w.at.Unix(), 10)
+		if w.user {
+			parts[i] += ":u"
+		}
 	}
 	_ = s.store.Set(settingProfileWrites, strings.Join(parts, ","))
 }
 
-// profileWriteAllowed checks backoff, budget and spacing. reason is "" when
-// allowed.
-func (s *Scheduler) profileWriteAllowed(now time.Time) (bool, string) {
+// profileWriteAllowed checks budget, backoff and spacing. User writes only
+// face the hard budget. reason is "" when allowed; next is when it could be.
+func (s *Scheduler) profileWriteAllowed(now time.Time, urgent, user bool) (bool, string, time.Time) {
+	writes := s.recentProfileWrites(now)
+	if len(writes) >= profileWriteBudget {
+		return false, "budget", writes[0].at.Add(profileWriteWindow)
+	}
+	if user {
+		return true, "", time.Time{}
+	}
 	s.mu.RLock()
 	backoff := s.profileBackoffUntil
 	s.mu.RUnlock()
 	if now.Before(backoff) {
-		return false, "backoff"
+		return false, "backoff", backoff
 	}
-	writes := s.recentProfileWrites(now)
-	if len(writes) >= profileWriteBudget {
-		return false, "budget"
-	}
+	var auto []profileWrite
 	for _, w := range writes {
-		if now.Sub(w) < profileWriteSpacing {
-			return false, "spacing"
+		if !w.user {
+			auto = append(auto, w)
 		}
 	}
-	return true, ""
+	if len(auto) >= profileAutoBudget {
+		return false, "budget", auto[0].at.Add(profileWriteWindow)
+	}
+	spacing := profileWriteSpacing
+	if urgent {
+		spacing = profileUrgentSpacing
+	}
+	if n := len(writes); n > 0 && now.Sub(writes[n-1].at) < spacing {
+		return false, "spacing", writes[n-1].at.Add(spacing)
+	}
+	return true, "", time.Time{}
 }
 
 // notDelivered reports errors where the request never reached the charger
@@ -307,122 +441,185 @@ func notDelivered(err error) bool {
 	return err != nil && strings.HasPrefix(err.Error(), "send ")
 }
 
-// profileWriteDone does the accounting for one SetChargingProfile /
-// ClearChargingProfile attempt. Every attempt that reached the charger counts
-// against the budget, refused ones included.
-func (s *Scheduler) profileWriteDone(cpID, op string, err error, now time.Time, rec installedProfile) {
-	if notDelivered(err) {
+// noReply reports a request without an answer: it may still have been sent
+// and applied (ocpp-go queues one request at a time and the timer starts at
+// enqueue), so the outcome is unknown, not a refusal.
+func noReply(err error) bool {
+	return err != nil && strings.HasPrefix(err.Error(), "timeout waiting for")
+}
+
+// profileOp is the last profile write, for the UI and the log.
+type profileOp struct {
+	Kind    string    `json:"kind"` // hold | window
+	Source  string    `json:"source"`
+	User    bool      `json:"user"`
+	At      time.Time `json:"at"`
+	Outcome string    `json:"outcome"` // sending | accepted | refused | noReply | notSent
+	Error   string    `json:"error,omitempty"`
+	Periods int       `json:"periods"`
+	ValidTo time.Time `json:"validTo"`
+}
+
+// profileWriteDone does the accounting for one SetChargingProfile attempt.
+func (s *Scheduler) profileWriteDone(cpID string, op profileOp, err error, now time.Time, rec installedProfile) {
+	switch {
+	case notDelivered(err):
+		op.Outcome = "notSent"
 		s.mu.Lock()
 		s.profileBackoffUntil = now.Add(profileTransportBackoff)
+		s.lastProfileOp = &op
 		s.mu.Unlock()
-		s.log.Warn("profile write not delivered", "op", op, "err", err)
-		s.events.Warn(events.ActionApplyProfile, map[string]any{"cpID": cpID, "op": op},
+		op.Error = err.Error()
+		s.log.Warn("profile write not delivered", "op", op.Kind, "err", err)
+		s.events.Warn(events.ActionApplyProfile, map[string]any{"cpID": cpID, "op": op.Kind},
 			map[string]any{"error": err.Error(), "delivered": false})
 		return
-	}
-	s.recordProfileWrite(now)
-	writes := len(s.recentProfileWrites(now))
-	if err != nil {
+	case noReply(err):
+		s.recordProfileWrite(now, op.User)
+		op.Outcome, op.Error = "noReply", err.Error()
+		s.mu.Lock()
+		s.profileBackoffUntil = now.Add(profileNoReplyRetry)
+		s.lastProfileOp = &op
+		s.mu.Unlock()
+		_ = s.store.Set(settingProfileBackoff, strconv.FormatInt(now.Add(profileNoReplyRetry).Unix(), 10))
+		s.setInstalled(installedProfile{}) // may or may not be on the charger
+		s.log.Warn("profile write: no reply, outcome unknown", "op", op.Kind, "err", err)
+		s.events.Warn(events.ActionApplyProfile, map[string]any{"cpID": cpID, "op": op.Kind, "periods": op.Periods},
+			map[string]any{"error": err.Error(), "noReply": true, "retryInSec": int(profileNoReplyRetry.Seconds())})
+		return
+	case err != nil:
+		s.recordProfileWrite(now, op.User)
+		writes := len(s.recentProfileWrites(now))
 		s.mu.Lock()
 		s.profileFailures++
 		failures := s.profileFailures
-		s.profileBackoffUntil = now.Add(profileRefusedBackoff)
+		wait := refusedBackoff(failures)
+		s.profileBackoffUntil = now.Add(wait)
 		until := s.profileBackoffUntil
+		op.Outcome, op.Error = "refused", err.Error()
+		s.lastProfileOp = &op
 		s.mu.Unlock()
 		_ = s.store.Set(settingProfileBackoff, strconv.FormatInt(until.Unix(), 10))
 		_ = s.store.Set(settingProfileFailures, strconv.Itoa(failures))
-		s.log.Warn("profile write refused", "op", op, "err", err, "failures", failures, "backoffUntil", until)
+		s.log.Warn("profile write refused", "op", op.Kind, "periods", op.Periods, "err", err,
+			"failures", failures, "backoffUntil", until, "writesInWindow", writes)
 		s.events.Warn(events.ActionApplyProfile,
-			map[string]any{"cpID": cpID, "op": op, "writesInWindow": writes},
+			map[string]any{"cpID": cpID, "op": op.Kind, "periods": op.Periods, "writesInWindow": writes, "user": op.User},
 			map[string]any{"error": err.Error(), "refused": true, "failures": failures,
-				"backoffMinutes": int(profileRefusedBackoff.Minutes())})
+				"backoffSeconds": int(wait.Seconds())})
 		return
 	}
+	s.recordProfileWrite(now, op.User)
+	op.Outcome = "accepted"
 	s.mu.Lock()
 	s.profileFailures = 0
 	s.profileBackoffUntil = time.Time{}
 	s.profileDeferredLogged = time.Time{}
+	s.lastProfileOp = &op
 	s.mu.Unlock()
 	_ = s.store.Set(settingProfileBackoff, "")
 	_ = s.store.Set(settingProfileFailures, "0")
+	rec.WrittenAt = now
 	s.setInstalled(rec)
 }
 
-// applyProfile keeps the charger's profile from contradicting the plan.
-// Cheap and idempotent: it writes only when the installed profile would make
-// the charger act differently within profileWriteLead, and never beyond the
-// write budget. Called after every recompute and from the 30 s control tick.
-func (s *Scheduler) applyProfile(sched *Schedule) {
+// markUserAction gives writes in the next userPriority the user's share of
+// the budget (no spacing, no backoff).
+func (s *Scheduler) markUserAction() {
+	s.mu.Lock()
+	s.userPriorityUntil = timeNow().Add(userPriority + notifyDebounce)
+	s.mu.Unlock()
+}
+
+func (s *Scheduler) userActive(now time.Time) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return now.Before(s.userPriorityUntil)
+}
+
+// applyProfile keeps the charger's profile in line with what mode and plan
+// want now. Cheap and idempotent: it writes only when the installed profile
+// would make the charger act differently within profileWriteLead, and never
+// beyond the write budget. Called after every recompute and from the 30 s
+// control tick.
+func (s *Scheduler) applyProfile(mode string, sched *Schedule) {
 	cpID := s.store.GetDefault("zappi.charge_box_id", "")
 	if cpID == "" {
 		return
 	}
-	// Serialize writers: recompute and the control tick can race.
 	s.profileMu.Lock()
 	defer s.profileMu.Unlock()
 
+	if s.profileInFlight.Load() { // single flight: the answer decides what's next
+		return
+	}
 	if _, _, connected := s.charger.ConnectorStatus(cpID, 1); !connected {
 		return
 	}
-	// No car: nothing to steer. The profile stays as it is (no clear on
-	// unplug); plugging in re-runs this check.
+	// No car: nothing to steer. The profile stays as it is; plugging in
+	// re-runs this check.
 	if !s.carPlugged() {
 		return
 	}
 	now := timeNow()
-	blocks := profileBlocks(sched, now)
+	d := deriveDesired(mode, sched, s.store.GetFloat("charger.max_power", 11000), now)
+	want := wantedProfile(d, now)
+
 	ip := s.installed()
-	at, diverges := divergence(ip, blocks, now)
+	// Unknown profile, but the charger is visibly delivering and charging is
+	// wanted: it behaves like "no profile". Only the next pause needs a write.
+	if ip.State == "" && d.Allow && s.delivering(cpID, now) {
+		ip = installedProfile{State: "none"}
+	}
+	at, diverges := divergence(ip, want, now)
 	if !diverges {
 		return
 	}
 	if lead := at.Sub(now); lead > profileWriteLead {
-		s.noteProfileDeferred(cpID, "not_needed_yet", at, ip)
+		s.noteProfileDeferred(cpID, "not_needed_yet", at, ip, time.Time{})
 		return
 	}
-	if ok, why := s.profileWriteAllowed(now); !ok {
-		s.noteProfileDeferred(cpID, why, at, ip)
+	urgent := at.Sub(now) <= urgentWithin
+	user := mode != "schedule" || (urgent && s.userActive(now))
+	if ok, why, next := s.profileWriteAllowed(now, urgent, user); !ok {
+		s.noteProfileDeferred(cpID, why, at, ip, next)
 		return
 	}
 
-	profile, rec := buildProfile(blocks, now)
-	err := s.charger.SetChargingProfile(cpID, 1, profile)
-	s.profileWriteDone(cpID, "set", err, now, rec)
-	if err != nil {
+	profile, err := buildProfile(want)
+	if err != nil { // never send a shape the cloud refuses
+		s.log.Error("refusing to build profile", "err", err, "want", want)
 		return
 	}
-	s.log.Info("charging profile applied", "blocks", len(blocks),
-		"periods", len(profile.ChargingSchedule.ChargingSchedulePeriod), "divergedAt", at, "was", ip.State)
-	s.events.Info(events.ActionApplyProfile,
-		map[string]any{"cpID": cpID, "blocks": len(blocks),
-			"periods":        len(profile.ChargingSchedule.ChargingSchedulePeriod),
-			"writesInWindow": len(s.recentProfileWrites(now)),
-			"divergedInMin":  int(at.Sub(now).Minutes()), "was": ip.State},
-		map[string]any{"applied": true, "validTo": rec.To},
-	)
-}
-
-// ensureUnthrottled clears the profile when it would deny a force session
-// power right now (0 W period) or when what the charger holds is unknown.
-func (s *Scheduler) ensureUnthrottled(cpID string) {
-	s.profileMu.Lock()
-	defer s.profileMu.Unlock()
-	now := timeNow()
-	ip := s.installed()
-	if ip.State != "" && ip.limitAt(now) != 0 {
-		return
+	kind := "hold"
+	if len(want.Blocks) > 0 {
+		kind = "window"
 	}
-	if ok, why := s.profileWriteAllowed(now); !ok {
-		s.noteProfileDeferred(cpID, why, now, ip)
-		return
-	}
-	err := s.charger.ClearChargingProfile(cpID)
-	s.profileWriteDone(cpID, "clear", err, now, installedProfile{State: "none"})
-	if err == nil {
-		s.log.Info("charging profile cleared for force session", "was", ip.State)
-		s.events.Info(events.ActionApplyProfile, map[string]any{"cpID": cpID, "op": "clear", "was": ip.State},
-			map[string]any{"cleared": true, "reason": "force_session"})
-	}
+	op := profileOp{Kind: kind, Source: d.Source, User: user, At: now,
+		Periods: len(profile.ChargingSchedule.ChargingSchedulePeriod), ValidTo: want.To}
+	s.profileInFlight.Store(true)
+	s.mu.Lock()
+	sending := op
+	sending.Outcome = "sending"
+	s.lastProfileOp = &sending
+	s.mu.Unlock()
+	s.runOp(func() error { return s.charger.SetChargingProfile(cpID, 1, profile) }, func(err error) {
+		s.profileWriteDone(cpID, op, err, now, want)
+		s.profileInFlight.Store(false)
+		if err != nil {
+			return
+		}
+		s.log.Info("charging profile applied", "kind", kind, "source", d.Source, "user", user,
+			"periods", op.Periods, "validTo", want.To, "divergedAt", at, "was", ip.State,
+			"tookMs", timeNow().Sub(now).Milliseconds())
+		s.events.Info(events.ActionApplyProfile,
+			map[string]any{"cpID": cpID, "kind": kind, "source": d.Source, "user": user,
+				"periods":        op.Periods,
+				"writesInWindow": len(s.recentProfileWrites(now)),
+				"divergedInMin":  int(at.Sub(now).Minutes()), "was": ip.State},
+			map[string]any{"applied": true, "validTo": want.To, "allowEnd": d.AllowEnd, "nextStart": d.NextStart},
+		)
+	})
 }
 
 // carPlugged reports whether the connector shows a connected car.
@@ -441,17 +638,9 @@ func (s *Scheduler) profilePausesNow() bool {
 	return s.installed().limitAt(timeNow()) == 0
 }
 
-// profileInSync reports whether the installed profile agrees with the plan
-// for at least the write lead time.
-func (s *Scheduler) profileInSync(sched *Schedule) bool {
-	now := timeNow()
-	at, diverges := divergence(s.installed(), profileBlocks(sched, now), now)
-	return !diverges || at.Sub(now) > profileWriteLead
-}
-
-// noteProfileDeferred records (once per divergence moment) that a write is
-// being held back, so the log explains why the charger may differ from plan.
-func (s *Scheduler) noteProfileDeferred(cpID, why string, at time.Time, ip installedProfile) {
+// noteProfileDeferred records (once per divergence moment and reason) that a
+// write is being held back, so the log explains why the charger may differ.
+func (s *Scheduler) noteProfileDeferred(cpID, why string, at time.Time, ip installedProfile, next time.Time) {
 	key := at
 	if ip.State == "" {
 		key = time.Time{} // unknown profile diverges "now" on every tick
@@ -460,61 +649,130 @@ func (s *Scheduler) noteProfileDeferred(cpID, why string, at time.Time, ip insta
 	already := s.profileDeferredLogged.Equal(key) && s.profileDeferredWhy == why
 	s.profileDeferredLogged = key
 	s.profileDeferredWhy = why
-	until := s.profileBackoffUntil
+	s.profileNextAllowed = next
 	s.mu.Unlock()
 	if already {
 		return
 	}
-	s.logProfileDeferred(cpID, why, at, ip, until)
-}
-
-func (s *Scheduler) logProfileDeferred(cpID, why string, at time.Time, ip installedProfile, until time.Time) {
 	now := timeNow()
-	s.log.Info("profile write deferred", "reason", why, "divergesAt", at, "backoffUntil", until)
-	s.events.Info(events.ActionApplyProfile, map[string]any{"cpID": cpID, "installed": ip.State},
-		map[string]any{"deferred": why, "divergesInMin": int(at.Sub(now).Minutes()),
-			"writesInWindow": len(s.recentProfileWrites(now))})
+	s.log.Info("profile write deferred", "reason", why, "divergesAt", at, "nextAllowed", next)
+	res := map[string]any{"deferred": why, "divergesInMin": int(at.Sub(now).Minutes()),
+		"writesInWindow": len(s.recentProfileWrites(now))}
+	if !next.IsZero() {
+		res["nextAllowed"] = next
+	}
+	s.events.Info(events.ActionApplyProfile, map[string]any{"cpID": cpID, "installed": ip.State}, res)
 }
 
 // NoteExternalProfileWrite records a profile write made outside the
 // scheduler (OCPP debug console): it counts against the Zappi write budget
 // and what the charger holds becomes unknown.
 func (s *Scheduler) NoteExternalProfileWrite() {
-	s.recordProfileWrite(timeNow())
+	s.recordProfileWrite(timeNow(), true)
 	s.setInstalled(installedProfile{})
 }
 
 // ResetProfileState marks the charger's profile as unknown, so the next
-// applyProfile rewrites it. Called on BootNotification (charger rebooted).
+// applyProfile checks it again. Called on BootNotification.
 func (s *Scheduler) ResetProfileState() {
 	s.setInstalled(installedProfile{})
 }
 
-// ProfileStatus summarizes whether the charger holds the current plan.
+// ProfileStatus summarizes what grosz wants from the charger, what it
+// believes the charger holds and how the last write went.
 type ProfileStatus struct {
 	InSync         bool       `json:"inSync"`
 	WritesLastHour int        `json:"writesLastHour"`
 	WriteBudget    int        `json:"writeBudget"`
 	BackoffUntil   *time.Time `json:"backoffUntil,omitempty"`
 	Paused         bool       `json:"paused"` // transaction held open in a planned gap
+
+	Desired       desired          `json:"desired"`
+	Installed     installedProfile `json:"installed"`
+	DivergesAt    *time.Time       `json:"divergesAt,omitempty"`
+	NextAllowedAt *time.Time       `json:"nextAllowedAt,omitempty"`
+	DeferredWhy   string           `json:"deferredWhy,omitempty"`
+	LastOp        *profileOp       `json:"lastOp,omitempty"`
+	NoCar         bool             `json:"noCar,omitempty"`         // nothing to apply until a car is plugged in
+	WaitingForCar string           `json:"waitingForCar,omitempty"` // start held: unplugged | unconfirmed | no_data
+	OfferedA      *float64         `json:"offeredA,omitempty"`      // fresh Current.Offered
+	PowerW        *float64         `json:"powerW,omitempty"`        // fresh Power.Active.Import
+	Attention     string           `json:"attention,omitempty"`
 }
 
 // ProfileStatus reports profile sync / budget state for the API.
 func (s *Scheduler) ProfileStatus() ProfileStatus {
 	now := timeNow()
+	mode := s.store.GetDefault("charger.mode", "schedule")
 	s.mu.RLock()
 	cur := s.current
 	backoff := s.profileBackoffUntil
 	paused := s.pausedTxnID != 0
+	next := s.profileNextAllowed
+	why := s.profileDeferredWhy
+	var last *profileOp
+	if s.lastProfileOp != nil {
+		c := *s.lastProfileOp
+		last = &c
+	}
+	attention := s.attention
+	plugWait := s.plugWait
 	s.mu.RUnlock()
+
+	d := deriveDesired(mode, cur, s.store.GetFloat("charger.max_power", 11000), now)
+	ip := s.installed()
+	at, diverges := divergence(ip, wantedProfile(d, now), now)
 	st := ProfileStatus{
-		InSync:         s.profileInSync(cur),
+		InSync:         !diverges || at.Sub(now) > profileWriteLead,
 		WritesLastHour: len(s.recentProfileWrites(now)),
 		WriteBudget:    profileWriteBudget,
 		Paused:         paused,
+		Desired:        d,
+		Installed:      ip,
+		LastOp:         last,
+		Attention:      attention,
+		WaitingForCar:  plugWait,
+	}
+	if diverges {
+		st.DivergesAt = &at
+		if why != "" {
+			st.DeferredWhy = why
+		}
+	}
+	if !s.carPlugged() {
+		// Nothing is written without a car; the profile is checked again
+		// at plug-in, so there is nothing pending.
+		st.NoCar, st.InSync, st.DivergesAt, st.DeferredWhy = true, true, nil, ""
 	}
 	if now.Before(backoff) {
 		st.BackoffUntil = &backoff
 	}
+	if diverges && !st.NoCar && next.After(now) {
+		st.NextAllowedAt = &next
+	}
+	if cpID := s.store.GetDefault("zappi.charge_box_id", ""); cpID != "" {
+		tel := s.charger.Telemetry(cpID, 1)
+		if tel.offeredFresh(now) {
+			v := tel.OfferedA
+			st.OfferedA = &v
+		}
+		if tel.powerFresh(now) {
+			v := tel.PowerW
+			st.PowerW = &v
+		}
+	}
 	return st
+}
+
+func (p installedProfile) String() string {
+	return fmt.Sprintf("%s %s..%s blocks=%d", p.State, p.From.Format(time.RFC3339), p.To.Format(time.RFC3339), len(p.Blocks))
+}
+
+// profileInSync reports whether the installed profile agrees with what
+// schedule mode wants for at least the write lead time.
+func (s *Scheduler) profileInSync(sched *Schedule) bool {
+	now := timeNow()
+	want := wantedProfile(deriveDesired("schedule", sched, s.store.GetFloat("charger.max_power", 11000), now), now)
+	at, diverges := divergence(s.installed(), want, now)
+	return !diverges || at.Sub(now) > profileWriteLead
 }

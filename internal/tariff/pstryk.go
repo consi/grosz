@@ -71,8 +71,19 @@ type Pstryk struct {
 	liveEventHour time.Time
 	liveWarnAt    time.Time
 
+	// onChange is called after a fetch that changed the known rates
+	// (new hours, e.g. tomorrow's prices published, or changed prices).
+	onChange func()
+
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
+}
+
+// SetOnChange registers a callback fired when the known rates change.
+func (p *Pstryk) SetOnChange(fn func()) {
+	p.mu.Lock()
+	p.onChange = fn
+	p.mu.Unlock()
 }
 
 // NewPstryk creates a Pstryk provider that starts refreshing rates in the background.
@@ -131,43 +142,82 @@ func (p *Pstryk) refreshLoop(ctx context.Context) {
 	p.wg.Go(func() { p.fetchConsumptionAndStore(ctx) })
 	p.wg.Go(func() { p.liveLoop(ctx) })
 
-	// Use a short interval initially, once rates are loaded, switch to hourly
-	ticker := time.NewTicker(2 * time.Minute)
-	defer ticker.Stop()
-	settled := false
-
+	p.mu.RLock()
+	initial := p.rates
+	p.mu.RUnlock()
+	timer := time.NewTimer(nextRatesPoll(time.Now(), len(initial) > 0, tomorrowKnown(initial, time.Now())))
+	defer timer.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
+		case <-timer.C:
 			p.fetchAndStore(ctx)
 			p.fetchConsumptionAndStore(ctx)
 
 			p.mu.RLock()
-			hasRates := len(p.rates) > 0
+			rates := p.rates
 			p.mu.RUnlock()
-
-			if hasRates && !settled {
-				// Rates loaded: slow down to hourly
-				ticker.Reset(1 * time.Hour)
-				settled = true
-			}
-
-			// Afternoon check for tomorrow's prices (14:00-16:00 Warsaw)
-			if settled {
-				loc, _ := time.LoadLocation("Europe/Warsaw")
-				if loc == nil {
-					loc = time.FixedZone("CET", 3600)
-				}
-				now := time.Now().In(loc)
-				if now.Hour() >= 14 && now.Hour() < 16 {
-					ticker.Reset(15 * time.Minute)
-					settled = false // will re-settle after afternoon window
-				}
-			}
+			timer.Reset(nextRatesPoll(time.Now(), len(rates) > 0, tomorrowKnown(rates, time.Now())))
 		}
 	}
+}
+
+// warsaw is the market time zone (day-ahead prices are published for the
+// next Polish calendar day, observed 12:00-13:00 local on 22 of 22 days).
+var warsaw = func() *time.Location {
+	if l, err := time.LoadLocation("Europe/Warsaw"); err == nil {
+		return l
+	}
+	return time.FixedZone("CET", 3600)
+}()
+
+// tomorrowKnown reports whether the rates cover tomorrow up to noon local.
+func tomorrowKnown(rates []Rate, now time.Time) bool {
+	if len(rates) == 0 {
+		return false
+	}
+	l := now.In(warsaw)
+	noonTomorrow := time.Date(l.Year(), l.Month(), l.Day()+1, 12, 0, 0, 0, warsaw)
+	return !rates[len(rates)-1].End.Before(noonTomorrow)
+}
+
+// nextRatesPoll: every 2 min until any rates exist; every 5 min from 11:55
+// local until tomorrow's prices appear (15 min after 16:00 if still
+// missing); hourly otherwise.
+func nextRatesPoll(now time.Time, haveRates, haveTomorrow bool) time.Duration {
+	if !haveRates {
+		return 2 * time.Minute
+	}
+	if haveTomorrow {
+		return time.Hour
+	}
+	l := now.In(warsaw)
+	start := time.Date(l.Year(), l.Month(), l.Day(), 11, 55, 0, 0, warsaw)
+	switch {
+	case l.Before(start):
+		if d := start.Sub(l); d < time.Hour {
+			return d
+		}
+		return time.Hour
+	case l.Hour() < 16:
+		return 5 * time.Minute
+	default:
+		return 15 * time.Minute
+	}
+}
+
+// sameRates reports whether two rate sets are identical.
+func sameRates(a, b []Rate) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if !a[i].Start.Equal(b[i].Start) || !a[i].End.Equal(b[i].End) || a[i].Price != b[i].Price {
+			return false
+		}
+	}
+	return true
 }
 
 func (p *Pstryk) fetchAndStore(ctx context.Context) {
@@ -215,8 +265,17 @@ func (p *Pstryk) fetchAndStore(ctx context.Context) {
 	}
 
 	p.mu.Lock()
+	changed := !sameRates(p.rates, rates)
 	p.rates = rates
+	onChange := p.onChange
 	p.mu.Unlock()
+	if changed && onChange != nil {
+		onChange()
+	}
+	if !changed {
+		p.log.Debug("rates unchanged", "count", len(rates))
+		return
+	}
 
 	p.log.Info("rates updated", "count", len(rates),
 		"from", rates[0].Start.Format(time.RFC3339),

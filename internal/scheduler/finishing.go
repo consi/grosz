@@ -26,6 +26,9 @@ const (
 // recovery keeps working.
 func (s *Scheduler) recoverFinishing(cpID string) {
 	now := time.Now()
+	if !s.startAllowedByPlugCheck(cpID, "schedule") {
+		return
+	}
 
 	// Back after our reconnect (controlCharging only runs while connected).
 	if s.finishingStartPending {
@@ -35,16 +38,18 @@ func (s *Scheduler) recoverFinishing(cpID string) {
 		s.finishingStartPending = false
 		s.lastFinishingStart = now
 		s.lastStartSent = time.Time{}
-		err := s.sendStartForced(cpID, "schedule", false)
-		result := map[string]any{"action": "finishing_recovery_start", "accepted": err == nil}
-		if err != nil {
-			result["error"] = err.Error()
-			s.log.Warn("start after reconnect rejected, Finishing persists", "cpID", cpID, "err", err)
-		} else {
-			s.log.Info("start after reconnect accepted, left Finishing", "cpID", cpID)
-		}
-		emitControlCharging(s, err, map[string]any{"mode": "schedule", "cpID": cpID, "status": "Finishing",
-			"reconnectAgoSec": int(now.Sub(s.lastFinishingReconnect).Seconds())}, result)
+		reconnectAgo := int(now.Sub(s.lastFinishingReconnect).Seconds())
+		_ = s.sendStartForced(cpID, "schedule", false, func(err error) {
+			result := map[string]any{"action": "finishing_recovery_start", "accepted": err == nil}
+			if err != nil {
+				result["error"] = err.Error()
+				s.log.Warn("start after reconnect rejected, Finishing persists", "cpID", cpID, "err", err)
+			} else {
+				s.log.Info("start after reconnect accepted, left Finishing", "cpID", cpID)
+			}
+			emitControlCharging(s, err, map[string]any{"mode": "schedule", "cpID": cpID, "status": "Finishing",
+				"reconnectAgoSec": reconnectAgo}, result)
+		})
 		return
 	}
 
@@ -53,24 +58,25 @@ func (s *Scheduler) recoverFinishing(cpID string) {
 	}
 	s.lastFinishingStart = now
 	s.lastStartSent = time.Time{}
-	err := s.sendStartForced(cpID, "schedule", false)
-	if err == nil || errors.Is(err, errStartCooldown) {
-		return
-	}
-	if now.Sub(s.lastFinishingReconnect) < finishingReconnectInterval {
-		return
-	}
-	s.lastFinishingReconnect = now
-	if rerr := s.charger.Reconnect(cpID); rerr != nil {
-		s.log.Warn("reconnect for Finishing recovery failed", "cpID", cpID, "err", rerr)
-		s.events.Warn(events.ActionControlCharging,
+	_ = s.sendStartForced(cpID, "schedule", false, func(err error) {
+		if err == nil {
+			return
+		}
+		if time.Since(s.lastFinishingReconnect) < finishingReconnectInterval {
+			return
+		}
+		s.lastFinishingReconnect = time.Now()
+		if rerr := s.charger.Reconnect(cpID); rerr != nil {
+			s.log.Warn("reconnect for Finishing recovery failed", "cpID", cpID, "err", rerr)
+			s.events.Warn(events.ActionControlCharging,
+				map[string]any{"mode": "schedule", "cpID": cpID, "status": "Finishing"},
+				map[string]any{"action": "finishing_recovery_reconnect", "error": rerr.Error()})
+			return
+		}
+		s.finishingStartPending = true
+		s.log.Info("start rejected in Finishing, dropped OCPP connection to reset it", "cpID", cpID)
+		s.events.Info(events.ActionControlCharging,
 			map[string]any{"mode": "schedule", "cpID": cpID, "status": "Finishing"},
-			map[string]any{"action": "finishing_recovery_reconnect", "error": rerr.Error()})
-		return
-	}
-	s.finishingStartPending = true
-	s.log.Info("start rejected in Finishing, dropped OCPP connection to reset it", "cpID", cpID)
-	s.events.Info(events.ActionControlCharging,
-		map[string]any{"mode": "schedule", "cpID": cpID, "status": "Finishing"},
-		map[string]any{"action": "finishing_recovery_reconnect", "startError": err.Error()})
+			map[string]any{"action": "finishing_recovery_reconnect", "startError": err.Error()})
+	})
 }

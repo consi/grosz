@@ -1,7 +1,8 @@
 export interface Measurement {
   value: number;
   unit: string;
-  timestamp: string;
+  timestamp: string; // charger clock
+  seenAt?: string; // when the server received it
 }
 
 export interface ConnectorInfo {
@@ -97,14 +98,28 @@ export interface StatusResponse {
   renaultTfaRequired?: boolean;
   // An RTSP camera is configured; the stream is at /api/camera/hls/index.m3u8.
   cameraEnabled?: boolean;
+  control?: ProfileStatus;
 }
 
+// What grosz wants from the charger, what it believes the charger holds,
+// and how the last profile write went (status.control).
 export interface ProfileStatus {
   inSync: boolean;
   writesLastHour: number;
   writeBudget: number;
   backoffUntil?: string;
   paused: boolean;
+  desired: { allow: boolean; allowEnd?: string; nextStart?: string; powerW?: number; source: 'schedule' | 'force' | 'off' };
+  divergesAt?: string;
+  nextAllowedAt?: string;
+  deferredWhy?: 'not_needed_yet' | 'budget' | 'backoff' | 'spacing';
+  lastOp?: { kind: 'hold' | 'window'; source: string; user: boolean; at: string;
+    outcome: 'sending' | 'accepted' | 'refused' | 'noReply' | 'notSent'; error?: string; periods: number; validTo: string };
+  noCar?: boolean;
+  waitingForCar?: 'unplugged' | 'unconfirmed' | 'no_data';
+  offeredA?: number;
+  powerW?: number;
+  attention?: string;
 }
 
 export interface RenaultTfaStatus {

@@ -101,3 +101,13 @@ func (s *Store) PlugPattern(from, to time.Time, loc *time.Location) (pattern map
 	}
 	return pattern, to.Sub(start).Hours() / 24, nil
 }
+
+// LastPlugIn returns the time of the latest plug-in transition.
+func (s *Store) LastPlugIn() (time.Time, bool) {
+	var ts string
+	if err := s.db.QueryRow(`SELECT timestamp FROM plug_history WHERE plugged = 1 ORDER BY timestamp DESC LIMIT 1`).Scan(&ts); err != nil {
+		return time.Time{}, false
+	}
+	t, err := time.Parse(time.RFC3339, ts)
+	return t, err == nil
+}

@@ -13,7 +13,10 @@ import (
 type Measurement struct {
 	Value     float64   `json:"value"`
 	Unit      string    `json:"unit,omitempty"`
-	Timestamp time.Time `json:"timestamp"`
+	Timestamp time.Time `json:"timestamp"` // charger clock
+	// SeenAt is when grosz received the value (server clock). Use it to
+	// judge freshness: the charger's timestamp can lag or be reused.
+	SeenAt time.Time `json:"seenAt,omitempty"`
 }
 
 // Connector represents a single charge point connector.
@@ -50,6 +53,7 @@ func (c *Connector) UpdateStatus(status, errorCode string, ts time.Time) {
 func (c *Connector) UpdateMeterValues(meterValues []types.MeterValue) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	seen := timeNow()
 
 	for _, mv := range meterValues {
 		var ts time.Time
@@ -83,14 +87,15 @@ func (c *Connector) UpdateMeterValues(meterValues []types.MeterValue) {
 				Value:     val,
 				Unit:      string(sv.Unit),
 				Timestamp: ts,
+				SeenAt:    seen,
 			}
 		}
 
 		// Aggregate phase-specific measurands into base keys
-		aggregatePhases(c.Measurements, "Power.Active.Import", "sum", ts, directBase)
-		aggregatePhases(c.Measurements, "Current.Import", "sum", ts, directBase)
-		aggregatePhases(c.Measurements, "Voltage", "avg", ts, directBase)
-		aggregatePhases(c.Measurements, "Energy.Active.Import.Register", "sum", ts, directBase)
+		aggregatePhases(c.Measurements, "Power.Active.Import", "sum", ts, seen, directBase)
+		aggregatePhases(c.Measurements, "Current.Import", "sum", ts, seen, directBase)
+		aggregatePhases(c.Measurements, "Voltage", "avg", ts, seen, directBase)
+		aggregatePhases(c.Measurements, "Energy.Active.Import.Register", "sum", ts, seen, directBase)
 	}
 }
 
@@ -100,7 +105,7 @@ var phases = []string{".L1", ".L2", ".L3"}
 // aggregatePhases computes a base measurand from its phase-specific keys.
 // mode is "sum" or "avg". Skips if the base key was already set directly
 // (without a phase) in this batch.
-func aggregatePhases(m map[string]Measurement, base, mode string, ts time.Time, directBase map[string]bool) {
+func aggregatePhases(m map[string]Measurement, base, mode string, ts, seen time.Time, directBase map[string]bool) {
 	if directBase[base] {
 		return
 	}
@@ -123,7 +128,7 @@ func aggregatePhases(m map[string]Measurement, base, mode string, ts time.Time, 
 	if mode == "avg" {
 		value = total / float64(count)
 	}
-	m[base] = Measurement{Value: value, Unit: unit, Timestamp: ts}
+	m[base] = Measurement{Value: value, Unit: unit, Timestamp: ts, SeenAt: seen}
 }
 
 // StartTransaction marks the connector as having an active transaction.
@@ -135,8 +140,11 @@ func (c *Connector) StartTransaction(txnID int, idTag string) {
 	// The energy register is per transaction on Zappi (meterStart=0). Drop
 	// the previous transaction's reading so nothing can mistake it for this
 	// transaction's energy before the first MeterValues arrives.
+	// Offered current and power from before this transaction must not be
+	// read as this transaction's state either.
 	for key := range c.Measurements {
-		if strings.HasPrefix(key, "Energy.Active.Import.Register") {
+		if strings.HasPrefix(key, "Energy.Active.Import.Register") ||
+			strings.HasPrefix(key, "Current.Offered") || strings.HasPrefix(key, "Power.Active.Import") {
 			delete(c.Measurements, key)
 		}
 	}
@@ -164,6 +172,7 @@ func (c *Connector) StopTransaction() {
 			key := base + suffix
 			if m, ok := c.Measurements[key]; ok {
 				m.Value = 0
+				m.SeenAt = timeNow()
 				c.Measurements[key] = m
 			}
 		}

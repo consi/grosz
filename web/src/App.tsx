@@ -9,7 +9,7 @@ import { Sessions } from './components/Sessions';
 import { OcppLog } from './components/OcppLog';
 import { SystemLog } from './components/SystemLog';
 import { Settings } from './components/Settings';
-import { ModeControl, StatusPill } from './components/ModeControl';
+import { ModeControl } from './components/ModeControl';
 import { VersionUpdateBanner } from './components/VersionUpdateBanner';
 import { RenaultReauthBanner } from './components/RenaultReauthBanner';
 import { useSSE } from './hooks/useSSE';
@@ -283,9 +283,11 @@ function App() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ mode }),
       });
-      const data = await resp.json();
-      if (data.errors?.length) {
-        setModeError(data.errors.join(', '));
+      if (!resp.ok) {
+        let reason = `HTTP ${resp.status}`;
+        try { reason = (await resp.json()).error || reason; } catch { /* not JSON */ }
+        setModeError(reason);
+        setStatus((s) => ({ ...s, pendingMode: undefined }));
         setTimeout(() => setModeError(null), 8000);
       }
     } catch { /* handled by apiFetch */ }
@@ -422,7 +424,6 @@ function AppContent({
   onLogout: () => void;
 }) {
   const { t } = useTranslation();
-  const sessionActive = status.chargePoints.some((cp) => cp.connected && cp.connectors.some((c) => (c.transactionId || 0) > 0));
 
   return (
     <div className="app">
@@ -445,7 +446,6 @@ function AppContent({
             ))}
           </nav>
           <div className="topbar-status">
-            <StatusPill chargePoints={status.chargePoints} />
             <ModeControl className="mode-toggle-header" mode={status.mode || 'schedule'} pendingMode={status.pendingMode} onModeChange={onModeChange} />
           </div>
           <button type="button" className="logout-btn" onClick={onLogout} aria-label={t('nav.logout')} title={t('nav.logout')}>
@@ -462,7 +462,7 @@ function AppContent({
         </div>
       )}
       <main className="main" style={pulling ? { transform: `translateY(${pullDistance}px)`, transition: 'none' } : undefined}>
-        {modeError && <div className="mode-error" role="alert">{modeError}</div>}
+        {modeError && <div className="mode-error" role="alert">{t('mode.error', { error: modeError })}</div>}
         {tab === 'dashboard' && (
           <div className={`dashboard ${status.cameraEnabled ? 'has-camera' : ''}`}>
             <ModeControl className="mode-toggle-inline" mode={status.mode || 'schedule'} pendingMode={status.pendingMode} onModeChange={onModeChange} />
@@ -495,13 +495,13 @@ function AppContent({
               <GridStatus data={meterLive} />
             </div>
             <div className="dash-chart">
-              <PriceChart rates={rates} schedule={status.schedule} consumption={consumption} markers={chartMarkers} timezone={timezone} overrides={status.overrides || []} onCreateOverride={onCreateOverride} onDeleteOverride={onDeleteOverride} sessionActive={sessionActive} />
+              <PriceChart rates={rates} schedule={status.schedule} consumption={consumption} markers={chartMarkers} timezone={timezone} overrides={status.overrides || []} onCreateOverride={onCreateOverride} onDeleteOverride={onDeleteOverride} />
             </div>
             <div className="dash-schedule">
               <ScheduleForm
                 schedule={status.schedule}
                 refreshing={scheduleRefreshing}
-                sessionActive={sessionActive}
+                control={status.control}
                 overrides={status.overrides || []}
                 plan={{
                   mode: status.planMode, soc: status.soc, safeSoc: status.safeSoc, minSoc: status.minSoc,

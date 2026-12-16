@@ -92,7 +92,9 @@ func (s *Scheduler) manageCarLimit(sched *Schedule, plugged, justUnplugged bool)
 	want := 0.0
 	soon := false
 	for _, p := range sched.ActivePeriods() {
-		if p.Reason != ReasonCheapFill || p.FillSoC <= 0 {
+		// FillSoC is also set on an hour that was already selected for
+		// another reason and then upgraded by the cheap fill.
+		if p.FillSoC <= 0 {
 			continue
 		}
 		if !now.Before(p.Start) && now.Before(p.End) {

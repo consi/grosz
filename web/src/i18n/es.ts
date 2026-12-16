@@ -1,7 +1,7 @@
 import type { Translations } from './index';
 
 const es: Translations = {
-  'charger.statePausedGap': 'En pausa (hueco programado)',
+  'charger.statePausedGap': 'En pausa (esperando el plan)',
   'charger.mode': 'Modo de carga',
   'price.percentileLower': 'Percentil del límite verde',
   'price.percentileUpper': 'Percentil del límite rojo',
@@ -13,7 +13,6 @@ const es: Translations = {
   'schedule.automatic': 'Automático',
   'schedule.more': 'Más acciones',
   'schedule.automaticSkipped': 'Carga automática omitida: {reason}',
-  'schedule.deferred': 'La sesión de carga actual está protegida. Los cambios de franjas se aplican cuando termine.',
   'schedule.debounce': 'Los cambios de franjas se aplican tras 5 segundos.',
   'schedule.maxPower': 'La carga usa la potencia máxima configurada.',
   'price.scheduleVisible': 'Programar la carga para el periodo visible',
@@ -63,8 +62,8 @@ const es: Translations = {
   'passkey.failed': 'Registro fallido',
 
   // Charger Status
-  'charger.heading': 'Estado del cargador',
-  'charger.modeOff': 'Apagar',
+  'charger.heading': 'Cargador',
+  'charger.modeOff': 'Pausa',
   'charger.modeSchedule': 'Horario',
   'charger.modeForce': 'Forzar',
   'charger.noChargers': 'Ning\u00fan cargador conectado',
@@ -103,12 +102,12 @@ const es: Translations = {
   'price.removeBlock': 'Quitar bloqueo {range}',
 
   // Grid Status
-  'grid.heading': 'Estado de la red',
+  'grid.heading': 'Red',
   'grid.noData': 'Sin datos del medidor',
   'grid.phase': 'Fase {n}',
 
   // Car Status
-  'car.heading': 'Estado del veh\u00edculo',
+  'car.heading': 'Vehículo',
   'car.noData': 'Sin datos del veh\u00edculo',
   'car.vehicle': 'Veh\u00edculo',
   'car.range': 'Autonom\u00eda',
@@ -136,7 +135,6 @@ const es: Translations = {
   'car.chargeLimitSaved': 'Guardado',
   'car.chargeLimitError': 'No se pudo actualizar el límite de carga',
   'camera.label': 'Vista en directo del coche desde la cámara',
-  'camera.live': 'En directo',
   'camera.connecting': 'Conectando con la cámara…',
   'camera.unavailable': 'Cámara no disponible',
   'camera.unsupported': 'Este navegador no puede reproducir la señal de la cámara',
@@ -171,11 +169,6 @@ const es: Translations = {
   'schedule.chargeNow': 'Cargar ahora {hours} h',
   'schedule.skipTonight': 'Saltar esta noche',
   'schedule.skipTonightHint': 'Bloquea la carga hasta las {time}',
-  'schedule.profile.inSync': 'Perfil del cargador: sincronizado',
-  'schedule.profile.pending': 'Perfil del cargador: pendiente',
-  'schedule.profile.limited': 'Perfil del cargador: pendiente (límite de escrituras)',
-  'schedule.profile.writes': 'Escrituras de perfil en la última hora: {writes}/{budget}',
-  'schedule.profile.paused': 'Sesión en pausa hasta el siguiente bloque',
   'schedule.start': 'Inicio',
   'schedule.end': 'Fin',
   'schedule.save': 'Guardar',
@@ -256,7 +249,7 @@ const es: Translations = {
   'console.open': 'Consola OCPP',
   'console.openButton': 'Abrir',
   'console.title': 'Consola OCPP',
-  'console.warning': 'Los comandos van al cargador real. Reset, ChangeAvailability, SetChargingProfile y peticiones similares afectan a la carga, y el Zappi solo acepta 24 escrituras de perfil por hora.',
+  'console.warning': 'Los comandos van al cargador real. Reset, ChangeAvailability, SetChargingProfile y peticiones similares afectan a la carga. La nube de myenergi rechaza perfiles con una pausa antes de un periodo de carga, y el Zappi acepta como máximo 24 escrituras de perfil por hora.',
   'console.filter': 'Filtrar mensajes',
   'console.filterPlaceholder': 'Filtrar por acción o contenido',
   'console.hideAction': 'Ocultar {action}',
@@ -399,6 +392,23 @@ const es: Translations = {
   'renault.tfaSuccess': 'Verificado. Sondeo de MyRenault reanudado.',
   'renault.reauthBanner': 'MyRenault necesita nueva verificación',
   'renault.reauthFix': 'Verificar',
+  'apply.applied': 'Cargador actualizado {time}',
+  'apply.sending': 'Enviando al cargador…',
+  'apply.refused': 'El cargador rechazó el cambio, nuevo intento a las {time}',
+  'apply.timeout': 'Sin respuesta del cargador, nuevo intento a las {time}',
+  'apply.rateLimited': 'Límite de cambios alcanzado, se aplica a las {time}',
+  'apply.attention': 'El cargador no sigue el plan. Si continúa así, vuelve a conectar el cable.',
+  'apply.chargingUntil': 'Carga permitida hasta las {time}',
+  'apply.chargingNow': 'Carga permitida',
+  'apply.pausedUntil': 'En pausa hasta las {time}',
+  'apply.paused': 'En pausa',
+  'apply.writes': 'Cambios en el cargador en la última hora: {writes}/{budget}',
+  'mode.error': 'No se pudo cambiar el modo: {error}',
+  'settings.eagerSession': 'Abrir la sesión al enchufar',
+  'settings.eagerSessionHelp': 'Inicia una sesión de carga en pausa en cuanto se enchufa el coche. El cargador empieza solo a la hora prevista, aunque grosz o internet no funcionen.',
+  'apply.waitingCar': 'Esperando a que el coche confirme que está enchufado',
+  'apply.carUnplugged': 'El coche indica que no está enchufado: no se inicia',
+  'settings.requirePlugCheckHelp': 'La carga solo empieza cuando el propio coche informa, tras este enchufado, de que está enchufado. Otro coche en el cargador nunca recibe un inicio.',
 };
 
 export default es;

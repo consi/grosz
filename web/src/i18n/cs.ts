@@ -1,7 +1,7 @@
 import type { Translations } from './index';
 
 const cs: Translations = {
-  'charger.statePausedGap': 'Pozastaveno (plánovaná mezera)',
+  'charger.statePausedGap': 'Pozastaveno (čeká na plán)',
   'charger.mode': 'Režim nabíjení',
   'price.percentileLower': 'Percentil zelené hranice',
   'price.percentileUpper': 'Percentil červené hranice',
@@ -13,7 +13,6 @@ const cs: Translations = {
   'schedule.automatic': 'Automaticky',
   'schedule.more': 'Další akce',
   'schedule.automaticSkipped': 'Automatické nabíjení vynecháno: {reason}',
-  'schedule.deferred': 'Probíhající nabíjení je chráněno. Změny oken se použijí po jeho skončení.',
   'schedule.debounce': 'Změny oken se použijí po 5 sekundách.',
   'schedule.maxPower': 'Nabíjí se nastaveným maximálním výkonem.',
   'price.scheduleVisible': 'Naplánovat nabíjení pro zobrazené období',
@@ -63,8 +62,8 @@ const cs: Translations = {
   'passkey.failed': 'Registrace selhala',
 
   // Charger Status
-  'charger.heading': 'Stav nab\u00edje\u010dky',
-  'charger.modeOff': 'Vypnout',
+  'charger.heading': 'Nabíječka',
+  'charger.modeOff': 'Pauza',
   'charger.modeSchedule': 'Pl\u00e1n',
   'charger.modeForce': 'Ihned',
   'charger.noChargers': '\u017d\u00e1dn\u00e9 nab\u00edje\u010dky p\u0159ipojeny',
@@ -103,12 +102,12 @@ const cs: Translations = {
   'price.removeBlock': 'Odebrat blokaci {range}',
 
   // Grid Status
-  'grid.heading': 'Stav s\u00edt\u011b',
+  'grid.heading': 'Síť',
   'grid.noData': '\u017d\u00e1dn\u00e9 \u00fadaje z m\u011b\u0159i\u010de',
   'grid.phase': 'F\u00e1ze {n}',
 
   // Car Status
-  'car.heading': 'Stav vozidla',
+  'car.heading': 'Vozidlo',
   'car.noData': '\u017d\u00e1dn\u00e9 \u00fadaje o vozidle',
   'car.vehicle': 'Vozidlo',
   'car.range': 'Dojezd',
@@ -136,7 +135,6 @@ const cs: Translations = {
   'car.chargeLimitSaved': 'Uloženo',
   'car.chargeLimitError': 'Limit nabíjení se nepodařilo aktualizovat',
   'camera.label': 'Živý pohled kamery na auto',
-  'camera.live': 'Živě',
   'camera.connecting': 'Připojování ke kameře…',
   'camera.unavailable': 'Kamera není dostupná',
   'camera.unsupported': 'Tento prohlížeč neumí přehrát obraz z kamery',
@@ -171,11 +169,6 @@ const cs: Translations = {
   'schedule.chargeNow': 'Nabíjet teď {hours} h',
   'schedule.skipTonight': 'Vynechat dnešní noc',
   'schedule.skipTonightHint': 'Blokuje nabíjení do {time}',
-  'schedule.profile.inSync': 'Profil nabíječky: synchronizován',
-  'schedule.profile.pending': 'Profil nabíječky: čeká',
-  'schedule.profile.limited': 'Profil nabíječky: čeká (limit zápisů)',
-  'schedule.profile.writes': 'Zápisy profilu za poslední hodinu: {writes}/{budget}',
-  'schedule.profile.paused': 'Relace pozastavena do dalšího bloku',
   'schedule.start': 'Začátek',
   'schedule.end': 'Konec',
   'schedule.save': 'Uložit',
@@ -256,7 +249,7 @@ const cs: Translations = {
   'console.open': 'Konzole OCPP',
   'console.openButton': 'Otevřít',
   'console.title': 'Konzole OCPP',
-  'console.warning': 'Příkazy jdou do skutečné nabíječky. Reset, ChangeAvailability, SetChargingProfile a podobné požadavky ovlivňují nabíjení a Zappi přijímá jen 24 zápisů profilu za hodinu.',
+  'console.warning': 'Příkazy jdou do skutečné nabíječky. Reset, ChangeAvailability, SetChargingProfile a podobné požadavky ovlivňují nabíjení. Cloud myenergi odmítá profily s pauzou před obdobím nabíjení a Zappi přijímá nejvýše 24 zápisů profilu za hodinu.',
   'console.filter': 'Filtrovat zprávy',
   'console.filterPlaceholder': 'Filtrovat podle akce nebo obsahu',
   'console.hideAction': 'Skrýt {action}',
@@ -399,6 +392,23 @@ const cs: Translations = {
   'renault.tfaSuccess': 'Ověřeno. Dotazování MyRenault obnoveno.',
   'renault.reauthBanner': 'MyRenault vyžaduje opětovné ověření',
   'renault.reauthFix': 'Ověřit',
+  'apply.applied': 'Nabíječka aktualizována {time}',
+  'apply.sending': 'Odesílání do nabíječky…',
+  'apply.refused': 'Nabíječka změnu odmítla, další pokus v {time}',
+  'apply.timeout': 'Nabíječka neodpovídá, další pokus v {time}',
+  'apply.rateLimited': 'Dosažen limit změn, použije se v {time}',
+  'apply.attention': 'Nabíječka nedodržuje plán. Pokud to trvá, znovu připojte kabel.',
+  'apply.chargingUntil': 'Nabíjení povoleno do {time}',
+  'apply.chargingNow': 'Nabíjení povoleno',
+  'apply.pausedUntil': 'Pozastaveno do {time}',
+  'apply.paused': 'Pozastaveno',
+  'apply.writes': 'Změny v nabíječce za poslední hodinu: {writes}/{budget}',
+  'mode.error': 'Režim se nepodařilo změnit: {error}',
+  'settings.eagerSession': 'Otevřít relaci při připojení',
+  'settings.eagerSessionHelp': 'Po připojení auta hned zahájí pozastavenou nabíjecí relaci. Nabíječka pak sama začne v plánovaný čas, i když grosz nebo internet nefunguje.',
+  'apply.waitingCar': 'Čekám, až auto potvrdí připojení',
+  'apply.carUnplugged': 'Auto hlásí, že není připojeno: nespouštím',
+  'settings.requirePlugCheckHelp': 'Nabíjení se spustí, až když samo auto po tomto připojení nahlásí, že je připojeno. Jiné auto na nabíječce start nikdy nedostane.',
 };
 
 export default cs;

@@ -43,10 +43,28 @@ export const chargerStateLabelKey: Record<ChargerState, TranslationKey> = {
   offline: 'charger.stateUnavailable',
 };
 
-export function chargePointState(cp: ChargePointInfo): ChargerState {
+// Metered power at or above this (W), received recently, means charging.
+const CHARGING_W = 500;
+const FRESH_MS = 60_000;
+
+// meteredCharging reports whether the meter shows real charging power. The
+// Zappi's status can stay on Preparing for over an hour while charging, so
+// the meter wins over the status string when it is fresh.
+export function meteredCharging(conn: ChargePointInfo['connectors'][number] | undefined, now = Date.now()): boolean | undefined {
+  const p = conn?.measurements?.['Power.Active.Import'];
+  if (!p?.seenAt || (conn?.transactionId || 0) <= 0) return undefined;
+  if (now - Date.parse(p.seenAt) > FRESH_MS) return undefined;
+  return p.value >= CHARGING_W;
+}
+
+export function chargePointState(cp: ChargePointInfo, now = Date.now()): ChargerState {
   const conn = cp.connectors?.[0];
-  if (conn) return deriveChargerState(conn.status);
-  return cp.connected ? 'unplugged' : 'offline';
+  if (!conn) return cp.connected ? 'unplugged' : 'offline';
+  const state = deriveChargerState(conn.status);
+  const metered = meteredCharging(conn, now);
+  if (metered === true && state !== 'error' && state !== 'offline') return 'charging';
+  if (metered === false && state === 'charging') return 'pausedGap';
+  return state;
 }
 
 export function formatPower(watts: number): string {

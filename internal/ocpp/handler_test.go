@@ -874,3 +874,44 @@ func TestTransactionIDIncrement(t *testing.T) {
 	assert.Equal(t, ids[0]+1, ids[1])
 	assert.Equal(t, ids[1]+1, ids[2])
 }
+
+// Energy is booked per hour from the register and markers follow power edges.
+func TestMeterValues_SessionEnergyAndPowerEdges(t *testing.T) {
+	s := testServer(t)
+	cp := "CP-E"
+	s.mu.Lock()
+	s.points[cp] = NewChargePoint(cp)
+	s.mu.Unlock()
+	conn := s.ChargePoint(cp).GetConnector(1)
+	conn.StartTransaction(500, "tag")
+
+	h0 := time.Now().UTC().Add(-3 * time.Hour).Truncate(time.Hour).Add(30 * time.Minute)
+	send := func(at time.Time, wh, w string) {
+		txn := 500
+		_, err := s.OnMeterValues(cp, &core.MeterValuesRequest{ConnectorId: 1, TransactionId: &txn,
+			MeterValue: []types.MeterValue{{Timestamp: types.NewDateTime(at), SampledValue: []types.SampledValue{
+				{Value: wh, Measurand: types.MeasurandEnergyActiveImportRegister, Unit: types.UnitOfMeasureWh},
+				{Value: w, Measurand: types.MeasurandPowerActiveImport, Unit: types.UnitOfMeasureW},
+			}}}})
+		require.NoError(t, err)
+	}
+	send(h0, "0", "0")
+	send(h0.Add(10*time.Minute), "1000", "10800")
+	send(h0.Add(40*time.Minute), "5000", "10800") // next hour
+	send(h0.Add(50*time.Minute), "5000", "0")
+
+	hours, err := s.store.SessionHours(500)
+	require.NoError(t, err)
+	require.Len(t, hours, 2)
+	assert.InDelta(t, 1.0, hours[0].KWh, 1e-9)
+	assert.InDelta(t, 4.0, hours[1].KWh, 1e-9)
+
+	markers, err := s.store.RecentChartMarkers(48)
+	require.NoError(t, err)
+	var types_ []string
+	for _, m := range markers {
+		types_ = append(types_, m.Type)
+	}
+	assert.ElementsMatch(t, []string{"start", "stop"}, types_)
+	assert.False(t, s.stopMarkerDue(500), "already marked stop by the meter")
+}

@@ -1,6 +1,4 @@
-import type { ChargePointInfo } from '../types';
 import { useTranslation } from '../i18n';
-import { chargePointState, chargerStateLabelKey, chargerStateTone, formatPower } from '../utils/chargerState';
 
 type Mode = 'off' | 'schedule' | 'force';
 
@@ -39,21 +37,3 @@ export function ModeControl({ mode, pendingMode, onModeChange, className = '' }:
   );
 }
 
-// Compact live connector status for the top bar: coloured dot, state label and
-// the active charging power.
-export function StatusPill({ chargePoints }: { chargePoints: ChargePointInfo[] }) {
-  const { t } = useTranslation();
-  const cp = chargePoints?.[0];
-  if (!cp) return null;
-  const state = chargePointState(cp);
-  const tone = chargerStateTone[state];
-  const label = t(chargerStateLabelKey[state]);
-  const power = cp.connectors?.[0]?.measurements?.['Power.Active.Import']?.value ?? 0;
-  return (
-    <span className={`status-pill tone-${tone}`} title={label} role="status">
-      <span className="status-dot" aria-hidden="true" />
-      <span className="status-pill-label">{label}</span>
-      {state === 'charging' && power > 0 && <span className="status-pill-value">{formatPower(power)}</span>}
-    </span>
-  );
-}

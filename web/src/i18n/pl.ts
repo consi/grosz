@@ -1,7 +1,7 @@
 import type { Translations } from './index';
 
 const pl: Translations = {
-  'charger.statePausedGap': 'Pauza (przerwa w harmonogramie)',
+  'charger.statePausedGap': 'Pauza (czeka na harmonogram)',
   'charger.mode': 'Tryb ładowania',
   'price.percentileLower': 'Percentyl granicy zielonej',
   'price.percentileUpper': 'Percentyl granicy czerwonej',
@@ -13,7 +13,6 @@ const pl: Translations = {
   'schedule.automatic': 'Automatycznie',
   'schedule.more': 'Więcej opcji',
   'schedule.automaticSkipped': 'Pominięto automatyczne ładowanie: {reason}',
-  'schedule.deferred': 'Trwająca sesja ładowania jest chroniona. Zmiany przedziałów zostaną zastosowane po jej zakończeniu.',
   'schedule.debounce': 'Zmiany przedziałów są stosowane po 5 sekundach.',
   'schedule.maxPower': 'Ładowanie z ustawioną maksymalną mocą.',
   'price.scheduleVisible': 'Zaplanuj ładowanie w widocznym okresie',
@@ -63,8 +62,8 @@ const pl: Translations = {
   'passkey.failed': 'Rejestracja nie powiod\u0142a si\u0119',
 
   // Charger Status
-  'charger.heading': 'Status \u0142adowarki',
-  'charger.modeOff': 'Wy\u0142\u0105cz',
+  'charger.heading': 'Ładowarka',
+  'charger.modeOff': 'Pauza',
   'charger.modeSchedule': 'Harmonogram',
   'charger.modeForce': 'Wymu\u015b',
   'charger.noChargers': 'Brak pod\u0142\u0105czonych \u0142adowarek',
@@ -103,12 +102,12 @@ const pl: Translations = {
   'price.removeBlock': 'Usuń blokadę {range}',
 
   // Grid Status
-  'grid.heading': 'Status sieci',
+  'grid.heading': 'Sieć',
   'grid.noData': 'Brak danych z licznika',
   'grid.phase': 'Faza {n}',
 
   // Car Status
-  'car.heading': 'Status samochodu',
+  'car.heading': 'Samochód',
   'car.noData': 'Brak danych pojazdu',
   'car.vehicle': 'Pojazd',
   'car.range': 'Zasi\u0119g',
@@ -136,7 +135,6 @@ const pl: Translations = {
   'car.chargeLimitSaved': 'Zapisano',
   'car.chargeLimitError': 'Nie udało się zaktualizować limitu',
   'camera.label': 'Podgląd samochodu na żywo z kamery',
-  'camera.live': 'Na żywo',
   'camera.connecting': 'Łączenie z kamerą…',
   'camera.unavailable': 'Kamera niedostępna',
   'camera.unsupported': 'Ta przeglądarka nie odtworzy obrazu z kamery',
@@ -171,11 +169,6 @@ const pl: Translations = {
   'schedule.chargeNow': 'Ładuj teraz {hours} h',
   'schedule.skipTonight': 'Pomiń dzisiejszą noc',
   'schedule.skipTonightHint': 'Blokuje ładowanie do {time}',
-  'schedule.profile.inSync': 'Profil ładowarki: zsynchronizowany',
-  'schedule.profile.pending': 'Profil ładowarki: oczekuje',
-  'schedule.profile.limited': 'Profil ładowarki: oczekuje (limit zapisów)',
-  'schedule.profile.writes': 'Zapisy profilu w ostatniej godzinie: {writes}/{budget}',
-  'schedule.profile.paused': 'Sesja wstrzymana do następnego bloku',
   'schedule.start': 'Pocz\u0105tek',
   'schedule.end': 'Koniec',
   'schedule.save': 'Zapisz',
@@ -256,7 +249,7 @@ const pl: Translations = {
   'console.open': 'Konsola OCPP',
   'console.openButton': 'Otwórz',
   'console.title': 'Konsola OCPP',
-  'console.warning': 'Polecenia trafiają do prawdziwej ładowarki. Reset, ChangeAvailability, SetChargingProfile i podobne żądania wpływają na ładowanie, a Zappi przyjmuje tylko 24 zapisy profilu na godzinę.',
+  'console.warning': 'Polecenia trafiają do prawdziwej ładowarki. Reset, ChangeAvailability, SetChargingProfile i podobne żądania wpływają na ładowanie. Chmura myenergi odrzuca profile z przerwą przed okresem ładowania, a Zappi przyjmuje najwyżej 24 zapisy profilu na godzinę.',
   'console.filter': 'Filtruj wiadomości',
   'console.filterPlaceholder': 'Filtruj po akcji lub treści',
   'console.hideAction': 'Ukryj {action}',
@@ -399,6 +392,23 @@ const pl: Translations = {
   'renault.tfaSuccess': 'Zweryfikowano. Odpytywanie MyRenault wznowione.',
   'renault.reauthBanner': 'MyRenault wymaga ponownej weryfikacji',
   'renault.reauthFix': 'Zweryfikuj',
+  'apply.applied': 'Ładowarka zaktualizowana {time}',
+  'apply.sending': 'Wysyłanie do ładowarki…',
+  'apply.refused': 'Ładowarka odrzuciła zmianę, ponowna próba o {time}',
+  'apply.timeout': 'Brak odpowiedzi ładowarki, ponowna próba o {time}',
+  'apply.rateLimited': 'Osiągnięto limit zmian, zostanie zastosowane o {time}',
+  'apply.attention': 'Ładowarka nie wykonuje harmonogramu. Jeśli to się utrzyma, podłącz kabel ponownie.',
+  'apply.chargingUntil': 'Ładowanie dozwolone do {time}',
+  'apply.chargingNow': 'Ładowanie dozwolone',
+  'apply.pausedUntil': 'Wstrzymane do {time}',
+  'apply.paused': 'Wstrzymane',
+  'apply.writes': 'Zmiany w ładowarce w ostatniej godzinie: {writes}/{budget}',
+  'mode.error': 'Nie udało się zmienić trybu: {error}',
+  'settings.eagerSession': 'Otwieraj sesję po podłączeniu',
+  'settings.eagerSessionHelp': 'Rozpoczyna wstrzymaną sesję ładowania od razu po podłączeniu auta. Ładowarka sama zacznie ładować o zaplanowanej godzinie, nawet gdy grosz lub internet nie działa.',
+  'apply.waitingCar': 'Czekam, aż auto potwierdzi podłączenie',
+  'apply.carUnplugged': 'Auto zgłasza, że nie jest podłączone: nie uruchamiam',
+  'settings.requirePlugCheckHelp': 'Ładowanie startuje dopiero, gdy samo auto zgłosi po tym podłączeniu, że jest podłączone. Inne auto podłączone do ładowarki nigdy nie dostanie startu.',
 };
 
 export default pl;

@@ -19,7 +19,6 @@ interface Props {
   overrides: ScheduleOverride[];
   onCreateOverride: SaveOverride;
   onDeleteOverride: DeleteOverride;
-  sessionActive: boolean;
 }
 
 const REASON_KEYS: Record<PeriodReason, TranslationKey> = {
@@ -113,7 +112,7 @@ function storedPercentiles(): { lower: number; upper: number } {
     : { lower: DEFAULT_LOWER_PERCENTILE, upper: DEFAULT_UPPER_PERCENTILE };
 }
 
-export function PriceChart({ rates, schedule, consumption, markers, timezone, overrides, onCreateOverride, onDeleteOverride, sessionActive }: Props) {
+export function PriceChart({ rates, schedule, consumption, markers, timezone, overrides, onCreateOverride, onDeleteOverride }: Props) {
   const [scheduling, setScheduling] = useState<ChargingWindow | null>(null);
   // Hour picked by a tap/click: shows details and override actions for it.
   const [selected, setSelected] = useState<{ start: string; end: string; x: number } | null>(null);
@@ -470,7 +469,7 @@ export function PriceChart({ rates, schedule, consumption, markers, timezone, ov
         </div>
       </div>
       {scheduling && <div className="chart-schedule-editor" role="region" aria-label={t('price.scheduleVisible')}>
-        <PeriodEditor initial={scheduling} timezone={timezone} sessionActive={sessionActive} onCancel={() => setScheduling(null)} onSave={async (window) => {
+        <PeriodEditor initial={scheduling} timezone={timezone} onCancel={() => setScheduling(null)} onSave={async (window) => {
           const result = await onCreateOverride({ kind: 'force', ...window });
           if (result.ok) setScheduling(null);
           return result;

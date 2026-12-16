@@ -46,11 +46,22 @@ func buildForcePeriods(forces []store.ScheduleOverride, rates []tariff.Rate) []S
 	return out
 }
 
-// totalForceEnergy sums the energy (kWh) of all force periods.
-func totalForceEnergy(periods []SchedulePeriod) float64 {
+// forceEnergyBetween sums the energy (kWh) force periods still deliver
+// within [from, to): the elapsed part is already in the SoC, and a window
+// after the deadline does not help reach it.
+func forceEnergyBetween(periods []SchedulePeriod, from, to time.Time) float64 {
 	var sum float64
 	for _, p := range periods {
-		sum += p.Power / 1000 * p.End.Sub(p.Start).Hours()
+		s, e := p.Start, p.End
+		if s.Before(from) {
+			s = from
+		}
+		if e.After(to) {
+			e = to
+		}
+		if e.After(s) {
+			sum += p.Power / 1000 * e.Sub(s).Hours()
+		}
 	}
 	return sum
 }
@@ -75,7 +86,9 @@ func nextDeadlineAfter(t time.Time, h, m int, loc *time.Location) time.Time {
 	t = t.In(loc)
 	candidate := time.Date(t.Year(), t.Month(), t.Day(), h, m, 0, 0, loc)
 	if !candidate.After(t) {
-		candidate = candidate.Add(24 * time.Hour)
+		// Next calendar day at the same wall-clock time (a 24 h step is
+		// 23 or 25 h across a DST change).
+		candidate = time.Date(t.Year(), t.Month(), t.Day()+1, h, m, 0, 0, loc)
 	}
 	return candidate
 }

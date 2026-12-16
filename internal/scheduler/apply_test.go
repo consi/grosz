@@ -54,35 +54,64 @@ func profileCount(m *mockCharger) int {
 	return m.profiles
 }
 
-// --- divergence ---
+// --- wanted profile / divergence ---
+
+func TestWantedProfile_Shapes(t *testing.T) {
+	now := time.Date(2026, 12, 16, 13, 13, 0, 0, time.UTC)
+	anchor := now.Truncate(time.Hour)
+
+	// Window in progress, another later: [P, 0 at end], valid to next start.
+	sched := &Schedule{Slots: []ScheduleSlot{{Date: "x", Periods: []SchedulePeriod{
+		{Start: now, End: now.Add(time.Hour), Power: 11000},
+		{Start: now.Add(5 * time.Hour), End: now.Add(6 * time.Hour), Power: 11000}}}}}
+	w := wantedProfile(deriveDesired("schedule", sched, 11000, now), now)
+	require.Len(t, w.Blocks, 1)
+	assert.Equal(t, anchor, w.Blocks[0].Start, "P at startPeriod 0, even mid-hour")
+	assert.Equal(t, now.Add(time.Hour), w.Blocks[0].End)
+	assert.Equal(t, now.Add(5*time.Hour), w.To)
+
+	// Idle: [0] until the next start.
+	w = wantedProfile(deriveDesired("schedule", plannedAt(now.Add(3*time.Hour), now.Add(4*time.Hour)), 11000, now), now)
+	assert.Empty(t, w.Blocks)
+	assert.Equal(t, now.Add(3*time.Hour), w.To)
+
+	// Nothing planned / off: [0] for 48 h.
+	w = wantedProfile(deriveDesired("off", nil, 11000, now), now)
+	assert.Equal(t, now.Add(profileHoldValidity), w.To)
+
+	// A start within 2 minutes counts as now (no 1-minute hold).
+	w = wantedProfile(deriveDesired("schedule", plannedAt(now.Add(time.Minute), now.Add(time.Hour)), 11000, now), now)
+	assert.Len(t, w.Blocks, 1)
+}
 
 func TestDivergence(t *testing.T) {
 	now := time.Date(2026, 11, 16, 21, 10, 0, 0, time.UTC)
-	block := []chargeBlock{{Start: now.Add(2 * time.Hour), End: now.Add(3 * time.Hour), Power: 11000}}
-	_, rec := buildProfile(block, now)
+	hold := wantedProfile(deriveDesired("schedule", plannedAt(now.Add(2*time.Hour), now.Add(3*time.Hour)), 11000, now), now)
 
-	at, ok := divergence(installedProfile{}, block, now)
+	at, ok := divergence(installedProfile{}, hold, now)
 	assert.True(t, ok, "unknown profile always diverges")
 	assert.Equal(t, now, at)
 
-	at, ok = divergence(rec, block, now)
+	_, ok = divergence(hold, hold, now)
+	assert.False(t, ok)
+
+	// Later: the same hold still agrees with the wanted one (no rewrite storm).
+	later := now.Add(time.Hour)
+	_, ok = divergence(hold, wantedProfile(deriveDesired("schedule", plannedAt(now.Add(2*time.Hour), now.Add(3*time.Hour)), 11000, later), later), later)
+	assert.False(t, ok)
+
+	// Window start: the expired hold equals "charge"; it only differs at the window end.
+	ws := now.Add(2 * time.Hour)
+	win := wantedProfile(deriveDesired("schedule", plannedAt(ws, ws.Add(time.Hour)), 11000, ws), ws)
+	at, ok = divergence(hold, win, ws)
 	assert.True(t, ok)
-	assert.Equal(t, rec.To, at, "same blocks agree until the hold expires")
+	assert.Equal(t, ws.Add(time.Hour), at)
 
-	moved := []chargeBlock{{Start: now.Add(5 * time.Hour), End: now.Add(6 * time.Hour), Power: 11000}}
-	at, ok = divergence(rec, moved, now)
+	// "No profile" and a positive limit are the same to the car.
+	at, _ = divergence(installedProfile{State: "none"}, wantedProfile(deriveDesired("force", nil, 11000, now), now), now)
+	assert.Greater(t, at.Sub(now), profileWriteLead, "force with no profile: nothing to write")
+	at, ok = divergence(installedProfile{State: "none"}, hold, now)
 	assert.True(t, ok)
-	assert.Equal(t, now.Add(2*time.Hour), at, "first moment the charger would act differently")
-
-	at, _ = divergence(rec, nil, now.Add(4*time.Hour))
-	assert.Equal(t, rec.To, at, "after the last block the profile holds 0 W like an empty plan")
-
-	at, ok = divergence(rec, nil, rec.To.Add(-time.Hour))
-	assert.True(t, ok)
-	assert.Equal(t, rec.To, at, "hold expires: charger would run unlimited")
-
-	at, ok = divergence(installedProfile{State: "none"}, nil, now)
-	assert.True(t, ok, "cleared profile lets the car charge, plan says 0")
 	assert.Equal(t, now, at)
 }
 
@@ -93,13 +122,23 @@ func TestApplyProfile_WritesWhenUnknown(t *testing.T) {
 	withNow(t, now)
 	s, mock := pluggedScheduler(t)
 
-	s.applyProfile(plannedAt(now, now.Add(time.Hour)))
+	s.applyProfile("schedule", plannedAt(now, now.Add(time.Hour)))
 	assert.Equal(t, 1, profileCount(mock))
 	assert.Equal(t, "plan", s.installed().State)
 
-	s.applyProfile(plannedAt(now, now.Add(time.Hour)))
+	s.applyProfile("schedule", plannedAt(now, now.Add(time.Hour)))
 	assert.Equal(t, 1, profileCount(mock), "no rewrite when the charger already agrees")
 	assert.Equal(t, 0, mock.clears)
+}
+
+func TestApplyProfile_UnknownButDeliveringNeedsNoWrite(t *testing.T) {
+	now := time.Now().Truncate(time.Hour)
+	withNow(t, now)
+	mock := &mockCharger{connected: true, status: "Charging", txnID: 113,
+		tel: Telemetry{OfferedA: 16, OfferedAt: now, PowerW: 10800, PowerAt: now}}
+	s, _ := newTestScheduler(t, mock)
+	s.applyProfile("force", nil)
+	assert.Equal(t, 0, profileCount(mock), "charging as wanted: leave it")
 }
 
 func TestApplyProfile_NoWriteWithoutCar(t *testing.T) {
@@ -108,7 +147,7 @@ func TestApplyProfile_NoWriteWithoutCar(t *testing.T) {
 	mock := &mockCharger{connected: true, status: "Available"}
 	s, _ := newTestScheduler(t, mock)
 
-	s.applyProfile(plannedAt(now, now.Add(time.Hour)))
+	s.applyProfile("schedule", plannedAt(now, now.Add(time.Hour)))
 	assert.Equal(t, 0, profileCount(mock), "nothing to steer without a car")
 	assert.Equal(t, 0, mock.clears, "no clear on unplug either")
 }
@@ -118,30 +157,30 @@ func TestApplyProfile_NoWhenDisconnectedOrNoCpID(t *testing.T) {
 	withNow(t, now)
 	mock := &mockCharger{connected: false, status: "Preparing"}
 	s, st := newTestScheduler(t, mock)
-	s.applyProfile(plannedAt(now, now.Add(time.Hour)))
+	s.applyProfile("schedule", plannedAt(now, now.Add(time.Hour)))
 	mock.connected = true
 	_ = st.Delete("zappi.charge_box_id")
-	s.applyProfile(plannedAt(now, now.Add(time.Hour)))
+	s.applyProfile("schedule", plannedAt(now, now.Add(time.Hour)))
 	assert.Equal(t, 0, profileCount(mock))
 }
 
-// A change that only matters later is written profileWriteLead before it
-// matters; replans in between collapse into that one write.
+// Changes after the next planned start never need a write; moving the next
+// start is written profileWriteLead before it matters.
 func TestApplyProfile_FutureChangeDeferredAndCoalesced(t *testing.T) {
 	now := time.Now().Truncate(time.Hour)
 	withNow(t, now)
 	s, mock := pluggedScheduler(t)
-	s.applyProfile(plannedAt(now.Add(3*time.Hour), now.Add(4*time.Hour)))
+	s.applyProfile("schedule", plannedAt(now.Add(3*time.Hour), now.Add(4*time.Hour)))
 	require.Equal(t, 1, profileCount(mock))
 
 	for i := 0; i < 5; i++ { // the plan keeps moving, all beyond the lead
 		withNow(t, now.Add(time.Duration(i*10)*time.Minute))
-		s.applyProfile(plannedAt(now.Add(time.Duration(5+i)*time.Hour), now.Add(time.Duration(6+i)*time.Hour)))
+		s.applyProfile("schedule", plannedAt(now.Add(time.Duration(5+i)*time.Hour), now.Add(time.Duration(6+i)*time.Hour)))
 	}
-	assert.Equal(t, 1, profileCount(mock), "not needed until the old block would start")
+	assert.Equal(t, 1, profileCount(mock), "not needed until the old hold would expire")
 
 	withNow(t, now.Add(3*time.Hour-profileWriteLead))
-	s.applyProfile(plannedAt(now.Add(9*time.Hour), now.Add(10*time.Hour)))
+	s.applyProfile("schedule", plannedAt(now.Add(9*time.Hour), now.Add(10*time.Hour)))
 	assert.Equal(t, 2, profileCount(mock), "written once, just before the charger would act wrongly")
 }
 
@@ -149,28 +188,27 @@ func TestApplyProfile_ImmediateChangeIsWritten(t *testing.T) {
 	now := time.Now().Truncate(time.Hour)
 	withNow(t, now)
 	s, mock := pluggedScheduler(t)
-	s.applyProfile(plannedAt(now, now.Add(2*time.Hour)))
+	s.applyProfile("schedule", plannedAt(now, now.Add(2*time.Hour)))
 	withNow(t, now.Add(30*time.Minute))
-	s.applyProfile(plannedAt(now.Add(5*time.Hour), now.Add(6*time.Hour))) // charging now must stop
+	s.applyProfile("schedule", plannedAt(now.Add(5*time.Hour), now.Add(6*time.Hour))) // charging now must stop
 	assert.Equal(t, 2, profileCount(mock))
 }
 
-// One profile is plan and hold: no daily rewrite while plugged in, only when
-// the 0 W tail is about to expire.
+// The hold is renewed only when it is about to expire.
 func TestApplyProfile_HoldWrittenOnceNotDaily(t *testing.T) {
 	now := time.Now().Truncate(time.Hour)
 	withNow(t, now)
 	s, mock := pluggedScheduler(t)
-	s.applyProfile(nil)
+	s.applyProfile("schedule", nil)
 	require.Equal(t, 1, profileCount(mock))
 	to := s.installed().To
 
 	withNow(t, now.Add(25*time.Hour))
-	s.applyProfile(nil)
+	s.applyProfile("schedule", nil)
 	assert.Equal(t, 1, profileCount(mock), "next day: still held")
 
 	withNow(t, to.Add(-profileWriteLead))
-	s.applyProfile(nil)
+	s.applyProfile("schedule", nil)
 	assert.Equal(t, 2, profileCount(mock), "renewed just before it expires")
 }
 
@@ -179,32 +217,34 @@ func TestApplyProfile_BudgetSpacingAndRestart(t *testing.T) {
 	withNow(t, now)
 	s, mock := pluggedScheduler(t)
 
-	s.applyProfile(plannedAt(now, now.Add(time.Hour)))
-	withNow(t, now.Add(5*time.Minute))
-	s.applyProfile(plannedAt(now, now.Add(10*time.Minute))) // diverges now
-	assert.Equal(t, 1, profileCount(mock), "spacing: no second write within 20 min")
-
-	withNow(t, now.Add(profileWriteSpacing+time.Minute))
-	s.applyProfile(plannedAt(now, now.Add(10*time.Minute)))
+	// Automatic writes: spaced, at most profileAutoBudget per hour.
+	s.applyProfile("schedule", plannedAt(now, now.Add(time.Hour)))
+	withNow(t, now.Add(time.Minute))
+	s.applyProfile("schedule", nil) // pause now
+	assert.Equal(t, 1, profileCount(mock), "urgent auto write: 2 min spacing")
+	withNow(t, now.Add(3*time.Minute))
+	s.applyProfile("schedule", nil)
 	assert.Equal(t, 2, profileCount(mock))
+	withNow(t, now.Add(6*time.Minute))
+	s.applyProfile("schedule", plannedAt(now, now.Add(time.Hour)))
+	assert.Equal(t, 3, profileCount(mock))
+	withNow(t, now.Add(9*time.Minute))
+	s.applyProfile("schedule", nil)
+	assert.Equal(t, 3, profileCount(mock), "auto share of the budget used up")
 
-	withNow(t, now.Add(2*profileWriteSpacing+2*time.Minute))
-	s.applyProfile(nil)
-	assert.Equal(t, 2, profileCount(mock), "budget: 2 per hour")
+	// A user action still gets through (its own share).
+	s.markUserAction()
+	s.applyProfile("schedule", nil)
+	assert.Equal(t, 4, profileCount(mock), "user writes are not starved by automatic ones")
 
 	// Restart on the same store: budget and installed profile survive.
 	s2 := &Scheduler{charger: mock, store: s.store, events: s.events, log: s.log}
 	s2.loadProfileState()
 	assert.Equal(t, "plan", s2.installed().State)
-	s2.applyProfile(nil)
-	assert.Equal(t, 2, profileCount(mock), "budget must survive a restart")
-
-	withNow(t, now.Add(61*time.Minute))
-	s2.applyProfile(plannedAt(now.Add(time.Hour), now.Add(2*time.Hour))) // charge now
-	assert.Equal(t, 3, profileCount(mock), "oldest write left the window")
+	assert.Len(t, s2.recentProfileWrites(timeNow()), 4)
 }
 
-// A refusal backs off a full hour, persisted, and counts against the budget.
+// A refusal backs off 1, 2, 5, 10 minutes, persisted, counted in the budget.
 func TestApplyProfile_RefusalBacksOffAndPersists(t *testing.T) {
 	now := time.Now().Truncate(time.Hour)
 	withNow(t, now)
@@ -212,22 +252,40 @@ func TestApplyProfile_RefusalBacksOffAndPersists(t *testing.T) {
 	s, st := newTestScheduler(t, &fc.mockCharger)
 	s.charger = fc
 
-	s.applyProfile(plannedAt(now, now.Add(time.Hour)))
+	s.applyProfile("schedule", plannedAt(now, now.Add(time.Hour)))
 	assert.Equal(t, 1, fc.profileAttempts)
 	assert.Equal(t, "", s.installed().State, "still unknown after a refusal")
 	assert.Len(t, s.recentProfileWrites(now), 1, "refused attempts count")
 
 	fc.failSet = false
 	s2 := &Scheduler{charger: fc, store: st, events: s.events, log: s.log}
+	_ = st.Set(settingProfileSchema, profileSchema)
 	s2.loadProfileState()
-	withNow(t, now.Add(59*time.Minute))
-	s2.applyProfile(plannedAt(now, now.Add(2*time.Hour)))
+	withNow(t, now.Add(30*time.Second))
+	s2.applyProfile("schedule", plannedAt(now, now.Add(2*time.Hour)))
 	assert.Equal(t, 0, fc.profiles, "backoff survives restart")
 
-	withNow(t, now.Add(61*time.Minute))
-	s2.applyProfile(plannedAt(now, now.Add(2*time.Hour)))
+	withNow(t, now.Add(2*time.Minute+time.Second))
+	s2.applyProfile("schedule", plannedAt(now, now.Add(2*time.Hour)))
 	assert.Equal(t, 1, fc.profiles)
 	assert.Equal(t, "0", st.GetDefault(settingProfileFailures, ""))
+}
+
+func TestApplyProfile_NoReplyIsNotARefusal(t *testing.T) {
+	now := time.Now().Truncate(time.Hour)
+	withNow(t, now)
+	fc := &failingCharger{mockCharger: mockCharger{connected: true, status: "Preparing"}, failSet: true,
+		setErr: errors.New("timeout waiting for SetChargingProfile")}
+	s, st := newTestScheduler(t, &fc.mockCharger)
+	s.charger = fc
+
+	s.applyProfile("schedule", plannedAt(now, now.Add(time.Hour)))
+	assert.Equal(t, "0", st.GetDefault(settingProfileFailures, "0"), "no failure step")
+	assert.Equal(t, "noReply", s.lastProfileOp.Outcome)
+	fc.failSet = false
+	withNow(t, now.Add(profileNoReplyRetry+time.Second))
+	s.applyProfile("schedule", plannedAt(now, now.Add(time.Hour)))
+	assert.Equal(t, 1, fc.profiles, "retried after 2 min")
 }
 
 func TestApplyProfile_UndeliveredNotCounted(t *testing.T) {
@@ -238,11 +296,11 @@ func TestApplyProfile_UndeliveredNotCounted(t *testing.T) {
 	s, _ := newTestScheduler(t, &fc.mockCharger)
 	s.charger = fc
 
-	s.applyProfile(plannedAt(now, now.Add(time.Hour)))
+	s.applyProfile("schedule", plannedAt(now, now.Add(time.Hour)))
 	assert.Empty(t, s.recentProfileWrites(now), "never reached the charger")
 	fc.failSet = false
 	withNow(t, now.Add(profileTransportBackoff+time.Second))
-	s.applyProfile(plannedAt(now, now.Add(time.Hour)))
+	s.applyProfile("schedule", plannedAt(now, now.Add(time.Hour)))
 	assert.Equal(t, 1, fc.profiles)
 }
 
@@ -250,38 +308,58 @@ func TestApplyProfile_ResetProfileStateForcesWrite(t *testing.T) {
 	now := time.Now().Truncate(time.Hour)
 	withNow(t, now)
 	s, mock := pluggedScheduler(t)
-	s.applyProfile(plannedAt(now, now.Add(time.Hour)))
+	s.applyProfile("schedule", plannedAt(now, now.Add(time.Hour)))
 	s.ResetProfileState()
-	withNow(t, now.Add(profileWriteSpacing+time.Minute))
-	s.applyProfile(plannedAt(now, now.Add(time.Hour)))
+	withNow(t, now.Add(profileUrgentSpacing+time.Minute))
+	s.applyProfile("schedule", plannedAt(now, now.Add(time.Hour)))
 	assert.Equal(t, 2, profileCount(mock))
+}
+
+// Records from v0.5.0: "none" (from a Clear) and multi-block shapes become
+// unknown; the old backoff is dropped.
+func TestLoadProfileState_Migration(t *testing.T) {
+	s, _ := pluggedScheduler(t)
+	st := s.store
+	_ = st.Set(settingProfileInstalled, `{"state":"none"}`)
+	_ = st.Set(settingProfileBackoff, "9999999999")
+	_ = st.Set(settingProfileFailures, "7")
+	s.loadProfileState()
+	assert.Equal(t, "", s.installed().State)
+	assert.True(t, s.profileBackoffUntil.IsZero())
+	assert.Equal(t, 0, s.profileFailures)
+
+	// A second start keeps a valid record.
+	s.setInstalled(installedProfile{State: "plan", From: time.Unix(0, 0).UTC(), To: time.Unix(3600, 0).UTC()})
+	s.loadProfileState()
+	assert.Equal(t, "plan", s.installed().State)
 }
 
 // --- force mode / ClearSchedule ---
 
-func TestForce_ClearsOnlyWhenProfileDeniesPower(t *testing.T) {
+func TestForce_WritesWindowOnlyWhenHoldInTheWay(t *testing.T) {
 	now := time.Now().Truncate(time.Hour)
 	withNow(t, now)
 	s, mock := pluggedScheduler(t)
 	_ = s.store.Set("charger.mode", "force")
 
-	s.applyProfile(plannedAt(now, now.Add(time.Hour))) // charging allowed now
+	s.applyProfile("schedule", plannedAt(now, now.Add(time.Hour))) // charging allowed now
 	s.controlCharging()
-	assert.Equal(t, 0, mock.clears, "profile allows power: keep it")
+	assert.Equal(t, 1, profileCount(mock), "profile allows power: nothing to write")
 
-	withNow(t, now.Add(2*time.Hour)) // in the 0 W hold
+	withNow(t, now.Add(2*time.Hour)) // [P, 0] ended: 0 W now
 	s.controlCharging()
-	assert.Equal(t, 1, mock.clears)
-	assert.Equal(t, "none", s.installed().State)
+	assert.Equal(t, 2, profileCount(mock), "released with a window profile")
+	assert.True(t, s.installed().allowsAt(timeNow()))
+	assert.Equal(t, 0, mock.clears, "never Clear")
 	s.controlCharging()
-	assert.Equal(t, 1, mock.clears, "cleared once")
+	assert.Equal(t, 2, profileCount(mock))
 }
 
 func TestClearSchedule_DoesNotWrite(t *testing.T) {
 	now := time.Now().Truncate(time.Hour)
 	withNow(t, now)
 	s, mock := pluggedScheduler(t)
-	s.applyProfile(plannedAt(now, now.Add(time.Hour)))
+	s.applyProfile("schedule", plannedAt(now, now.Add(time.Hour)))
 	s.ClearSchedule()
 	assert.Equal(t, 0, mock.clears)
 	assert.Equal(t, 1, profileCount(mock))
@@ -382,4 +460,15 @@ func TestProfileBurst_ConcurrentRecomputesWriteOnce(t *testing.T) {
 	wg.Wait()
 	assert.Equal(t, 1, profileCount(mock), "burst of recomputes should only send 1 profile")
 	assert.Equal(t, 0, mock.clears)
+}
+
+// Without a car nothing is pending, whatever the profile record says.
+func TestProfileStatus_NoCarIsNotPending(t *testing.T) {
+	mock := &mockCharger{connected: true, status: "Available"}
+	s, st := newTestScheduler(t, mock)
+	_ = st.Set("charger.mode", "force")
+	ps := s.ProfileStatus()
+	assert.True(t, ps.NoCar)
+	assert.True(t, ps.InSync)
+	assert.Nil(t, ps.NextAllowedAt)
 }

@@ -2,10 +2,9 @@ import { useState } from 'react';
 import { useTranslation } from '../i18n';
 import { fromZonedInput, toZonedInput, type ChargingWindow, type MutationResult } from '../utils/schedule';
 
-export function PeriodEditor({ initial, timezone, onSave, onCancel, sessionActive = false }: {
+export function PeriodEditor({ initial, timezone, onSave, onCancel }: {
   initial: ChargingWindow;
   timezone: string;
-  sessionActive?: boolean;
   onSave: (window: ChargingWindow) => Promise<MutationResult>;
   onCancel: () => void;
 }) {
@@ -31,7 +30,7 @@ export function PeriodEditor({ initial, timezone, onSave, onCancel, sessionActiv
   return <div className="custom-period-form">
     <label><span>{t('schedule.start')} ({timezone})</span><input type="datetime-local" value={start} onChange={(e) => setStart(e.target.value)} step={60} disabled={saving} /></label>
     <label><span>{t('schedule.end')} ({timezone})</span><input type="datetime-local" value={end} onChange={(e) => setEnd(e.target.value)} step={60} disabled={saving} /></label>
-    <p className="muted">{t('schedule.maxPower')} {t(sessionActive ? 'schedule.deferred' : 'schedule.debounce')}</p>
+    <p className="muted">{t('schedule.maxPower')} {t('schedule.debounce')}</p>
     {error && <div className="custom-period-error" role="alert">{error}</div>}
     <div className="custom-period-actions">
       <button className="btn-sm" onClick={onCancel} disabled={saving}>{t('common.cancel')}</button>

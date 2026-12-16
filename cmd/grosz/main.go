@@ -188,6 +188,12 @@ func main() {
 	if st.GetBool("scheduler.enabled", true) {
 		sched = scheduler.New(&scheduler.ServerCharger{S: srv}, tp, st, log)
 		sched.SetCarLimiter(renaultPoller)
+		// Re-plan the moment the known prices change (tomorrow's prices are
+		// published around noon), instead of waiting for the 15 min tick.
+		tp.SetOnChange(sched.NotifyRates)
+		// A start waits for the car to confirm it is plugged in (plug check):
+		// ask for a fresh reading instead of waiting for the next poll.
+		sched.SetPlugConfirmPoller(renaultPoller.SchedulePlugPoll)
 		log.Info("scheduler started")
 	}
 
@@ -211,13 +217,13 @@ func main() {
 	if sched != nil {
 		srv.SetSoCUpdater(sched.UpdateSoC)
 		srv.SetConnectorStatusHook(func(cpID string, connectorID int, status string) {
-			// Every connector-status transition pokes the scheduler so post-stop
-			// "Available"/"Finishing" → "Preparing" sequences are picked up
-			// immediately. Recompute is cheap during an active transaction
-			// (early-return freeze) and otherwise short. The Renault poll is
-			// driven separately via SetPlugEventHook (real transitions only, and
-			// debounced) to keep Kamereon calls to a minimum.
-			sched.NotifyImmediate()
+			// A plug-in or unplug re-plans (usable hours change); any other
+			// status notification only re-runs charging control. The Renault
+			// poll is driven separately via SetPlugEventHook (real transitions
+			// only, and debounced) to keep Kamereon calls to a minimum.
+			if connectorID == 1 {
+				sched.OnConnectorStatus(status)
+			}
 		})
 		// Defensive belt: a StopTransaction may arrive before any post-stop
 		// StatusNotification (or be relayed by the cloud proxy out of order).

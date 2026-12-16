@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 import type { PeriodReason, PlanMode, ProfileStatus, Schedule, ScheduleOverride, SchedulePeriod } from '../types';
 import { useTranslation, type TranslationKey } from '../i18n';
 import { PeriodEditor } from './PeriodEditor';
@@ -35,7 +35,7 @@ interface Props {
   onTripStart: (target: number, readyBy: string) => Promise<MutationResult>;
   onTripCancel: () => Promise<MutationResult>;
   timezone: string;
-  sessionActive: boolean;
+  control?: ProfileStatus;
   refreshing: boolean;
 }
 
@@ -78,7 +78,7 @@ function ActionIcon({ children, label, onClick, disabled, danger = false }: {
 
 export function ScheduleForm({ schedule, overrides, plan, skipReason, skipReasonKey, skipReasonParams,
   onApply, onCancel, onCreateOverride, onDeleteOverride, onTripStart, onTripCancel,
-  timezone, sessionActive, refreshing }: Props) {
+  timezone, control, refreshing }: Props) {
   const { t, locale } = useTranslation();
   const [editing, setEditing] = useState<{ window: ChargingWindow; id?: number; original?: ChargingWindow } | null>(null);
   const [tripOpen, setTripOpen] = useState(false);
@@ -112,7 +112,8 @@ export function ScheduleForm({ schedule, overrides, plan, skipReason, skipReason
     for (const period of slot.periods || []) {
       // Zero-power entries (if the backend ever reports gaps) are not charging windows.
       if (typeof period.power === 'number' && period.power <= 0) continue;
-      if (period.source === 'user_force' && (!sessionActive || overrides.some((o) => o.kind === 'force' && sameWindow(o, period)))) continue;
+      // Manual windows are listed from their overrides (stable IDs) above.
+      if (period.source === 'user_force') continue;
       rows.push({ key: `${slot.date}-${period.start}`, window: period, period,
         cancelledDate: slot.cancelled ? slot.date : undefined });
     }
@@ -152,9 +153,7 @@ export function ScheduleForm({ schedule, overrides, plan, skipReason, skipReason
     void act(() => onCreateOverride({ kind: 'block', start: new Date(start).toISOString(), end: departure }));
   };
   const tripActive = !!plan.tripActive || validIso(plan.tripReadyBy);
-  const profile = useProfileStatus(schedule);
-  const profileLimited = !!profile && !profile.inSync && (
-    (validIso(profile.backoffUntil) && Date.parse(profile.backoffUntil) > now) || profile.writesLastHour >= profile.writeBudget);
+  const applyText = control ? applyLine(control, t, when) : null;
 
   // One-line explanation of what the planner is doing and why.
   const mode = plan.mode ?? schedule?.mode;
@@ -199,7 +198,6 @@ export function ScheduleForm({ schedule, overrides, plan, skipReason, skipReason
       {refreshing && <span className="schedule-updating" role="status">{t('schedule.updating')}</span>}
     </div>
     {banner && <p className={`plan-banner plan-${mode}`} role="status">{banner}</p>}
-    {sessionActive && <p className="schedule-notice">{t('schedule.deferred')}</p>}
     {error && <div className="custom-period-error" role="alert">{error}</div>}
     {showSkip && <p className="schedule-notice">
       {t('schedule.automaticSkipped', { reason: skipMessage })}
@@ -211,7 +209,6 @@ export function ScheduleForm({ schedule, overrides, plan, skipReason, skipReason
     <div className="schedule-windows">
       {rows.map((row) => {
         const manual = !!row.override || row.period?.source === 'user_force';
-        const locked = sessionActive && row.period?.source === 'user_force' && !row.override;
         const reason = manual ? 'manual' : row.period?.reason ?? 'auto';
         return <div key={row.key} className={`schedule-window${manual ? ' manual' : ''}${row.cancelledDate ? ' cancelled' : ''}`}>
           <div className="schedule-window-info">
@@ -219,13 +216,13 @@ export function ScheduleForm({ schedule, overrides, plan, skipReason, skipReason
             <div className="schedule-window-time">{time(row.window.start)}<span>–</span>{date(row.window.start) !== date(row.window.end) && `${date(row.window.end)} `}{time(row.window.end)}</div>
           </div>
           <div className="schedule-window-actions">
-            {row.cancelledDate ? <button className="btn-sm" disabled={busy || sessionActive}
+            {row.cancelledDate ? <button className="btn-sm" disabled={busy}
               onClick={() => void act(() => onCreateOverride({kind: 'force', start: row.window.start, end: row.window.end}, row.override?.id))}>{t('schedule.restore')}</button> : <>
-              <ActionIcon label={t('schedule.edit')} disabled={busy || locked} onClick={() => setEditing({
+              <ActionIcon label={t('schedule.edit')} disabled={busy} onClick={() => setEditing({
                 window: row.window, id: row.override?.id,
                 original: row.override ? undefined : { start: row.window.start, end: row.window.end },
               })}><path d="m16 3 5 5-12 12-6 1 1-6Z" /><path d="m14 5 5 5" /></ActionIcon>
-              <ActionIcon label={t('schedule.delete')} disabled={busy || locked} danger onClick={() => remove(row)}>
+              <ActionIcon label={t('schedule.delete')} disabled={busy} danger onClick={() => remove(row)}>
                 <path d="M3 6h18M9 6V3h6v3m-10 0 1 15h12l1-15M10 10v7m4-7v7" />
               </ActionIcon>
               {row.override && <details className="schedule-more">
@@ -272,44 +269,43 @@ export function ScheduleForm({ schedule, overrides, plan, skipReason, skipReason
         return result;
       }} />}
     {editing ? <PeriodEditor key={`${editing.id ?? 'new'}-${editing.window.start}`} initial={editing.window}
-      timezone={timezone} sessionActive={sessionActive} onCancel={() => setEditing(null)}
+      timezone={timezone} onCancel={() => setEditing(null)}
       onSave={async (window) => {
         const result = await onCreateOverride({ kind: 'force', ...window, original: editing.original }, editing.id);
         if (result.ok) setEditing(null);
         return result;
       }} /> : <div className="schedule-footer">
       <button className="btn-sm" disabled={busy} onClick={() => { setTripOpen(false); add(); }}>{t('schedule.addCustom')}</button>
-      {(rows.length > 0 || activeOverrides.length > 0) && <button className="schedule-cancel-all" disabled={busy || sessionActive || refreshing} onClick={() => void act(onCancel)}>{t('schedule.cancelAll')}</button>}
+      {(rows.length > 0 || activeOverrides.length > 0) && <button className="schedule-cancel-all" disabled={busy || refreshing} onClick={() => void act(onCancel)}>{t('schedule.cancelAll')}</button>}
       {(paused || (rows.length === 0 && !skipReason)) && <button className="btn-sm primary" disabled={busy || refreshing} onClick={() => void act(onApply)}>{t(paused ? 'schedule.resumeAutomatic' : 'schedule.optimizeApply')}</button>}
     </div>}
-    {profile && <div className="profile-status">
-      <span className={`profile-dot${profile.inSync ? ' ok' : ''}`} aria-hidden="true" />
-      <span title={t('schedule.profile.writes', { writes: profile.writesLastHour, budget: profile.writeBudget })}>
-        {t(profile.inSync ? 'schedule.profile.inSync' : profileLimited ? 'schedule.profile.limited' : 'schedule.profile.pending')}
-      </span>
-      {profile.paused && <span className="profile-paused">{t('schedule.profile.paused')}</span>}
-    </div>}
+    {control && applyText && <p className={`profile-status${control.attention ? ' warn' : ''}`} role="status"
+      title={t('apply.writes', { writes: control.writesLastHour, budget: control.writeBudget })}>{applyText}</p>}
   </section>;
 }
 
-// useProfileStatus loads the charger profile sync state from GET
-// /api/schedule (it is not part of the SSE status). It refreshes shortly
-// after every schedule update and once a minute.
-function useProfileStatus(schedule?: Schedule): ProfileStatus | null {
-  const [profile, setProfile] = useState<ProfileStatus | null>(null);
-  useEffect(() => {
-    let cancelled = false;
-    const load = () => {
-      fetch('/api/schedule')
-        .then((r) => (r.ok ? r.json() : null))
-        .then((d) => { if (!cancelled && d?.profile) setProfile(d.profile); })
-        .catch(() => {});
-    };
-    const debounce = window.setTimeout(load, 1500);
-    const interval = window.setInterval(load, 60000);
-    return () => { cancelled = true; window.clearTimeout(debounce); window.clearInterval(interval); };
-  }, [schedule]);
-  return profile;
+// applyLine says, in one line, what the charger is set to do and whether
+// the last change reached it (status.control from the server).
+function applyLine(c: ProfileStatus, t: ReturnType<typeof useTranslation>['t'], when: (iso: string) => string): string {
+  if (c.attention) return t('apply.attention');
+  if (c.waitingForCar === 'unplugged') return t('apply.carUnplugged');
+  if (c.waitingForCar) return t('apply.waitingCar');
+  const d = c.desired;
+  const state = d.allow
+    ? (d.source === 'force' || !d.allowEnd ? t('apply.chargingNow') : t('apply.chargingUntil', { time: when(d.allowEnd) }))
+    : (d.nextStart ? t('apply.pausedUntil', { time: when(d.nextStart) }) : t('apply.paused'));
+  const retry = c.nextAllowedAt || c.backoffUntil;
+  let apply = '';
+  if (c.noCar) return state;
+  if (!c.inSync) {
+    if (c.lastOp?.outcome === 'refused' && retry) apply = t('apply.refused', { time: when(retry) });
+    else if (c.lastOp?.outcome === 'noReply' && retry) apply = t('apply.timeout', { time: when(retry) });
+    else if (c.deferredWhy === 'budget' && retry) apply = t('apply.rateLimited', { time: when(retry) });
+    else apply = t('apply.sending');
+  } else if (c.lastOp?.outcome === 'accepted') {
+    apply = t('apply.applied', { time: when(c.lastOp.at) });
+  }
+  return apply ? `${state} · ${apply}` : state;
 }
 
 function TripForm({ timezone, departure, onSave, onCancel }: {

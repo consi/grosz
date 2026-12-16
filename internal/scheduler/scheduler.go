@@ -3,10 +3,13 @@ package scheduler
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"math"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/consi/grosz/internal/events"
@@ -26,6 +29,49 @@ type Charger interface {
 	// Reconnect drops the charge point's OCPP websocket; the myenergi cloud
 	// proxy reconnects on its own within about a minute.
 	Reconnect(cpID string) error
+	// Telemetry returns the latest metered values (MeterValues arrive only
+	// during a transaction, about every 10-12 s).
+	Telemetry(cpID string, connectorID int) Telemetry
+}
+
+// Telemetry is what the charger last metered, with receive times. It is the
+// ground truth for "is the EVSE allowing / delivering power": the Zappi's
+// StatusNotification can stay on Preparing for over an hour of charging.
+type Telemetry struct {
+	OfferedA  float64   // Current.Offered (A)
+	OfferedAt time.Time // receive time; zero = never
+	PowerW    float64   // Power.Active.Import (W)
+	PowerAt   time.Time
+}
+
+// telemetryFresh is how old a reading may be to count as current.
+const telemetryFresh = 45 * time.Second
+
+// minChargeAmps: below this the Zappi does not charge (myenergi doc).
+const minChargeAmps = 6.0
+
+func (t Telemetry) offeredFresh(now time.Time) bool {
+	return !t.OfferedAt.IsZero() && now.Sub(t.OfferedAt) <= telemetryFresh
+}
+
+func (t Telemetry) powerFresh(now time.Time) bool {
+	return !t.PowerAt.IsZero() && now.Sub(t.PowerAt) <= telemetryFresh
+}
+
+// delivering reports whether the charger is metering real charging power.
+func (s *Scheduler) delivering(cpID string, now time.Time) bool {
+	t := s.charger.Telemetry(cpID, 1)
+	return t.powerFresh(now) && t.PowerW >= 500
+}
+
+// evseHolds reports whether the EVSE is holding power back: fresh
+// Current.Offered below 6 A, or (without fresh meter data) SuspendedEVSE.
+func (s *Scheduler) evseHolds(cpID, status string, now time.Time) bool {
+	t := s.charger.Telemetry(cpID, 1)
+	if t.offeredFresh(now) {
+		return t.OfferedA < minChargeAmps
+	}
+	return status == "SuspendedEVSE"
 }
 
 // ServerCharger adapts *ocpp.Server to the Charger interface.
@@ -62,6 +108,31 @@ func (a *ServerCharger) SetChargingProfile(cpID string, connID int, p *types.Cha
 
 func (a *ServerCharger) Reconnect(cpID string) error {
 	return a.S.DropConnection(cpID)
+}
+
+func (a *ServerCharger) Telemetry(cpID string, connID int) Telemetry {
+	var t Telemetry
+	cp := a.S.ChargePoint(cpID)
+	if cp == nil {
+		return t
+	}
+	c, ok := cp.Snapshot().Connectors[connID]
+	if !ok {
+		return t
+	}
+	if m, ok := c.Measurements["Current.Offered"]; ok {
+		t.OfferedA, t.OfferedAt = m.Value, m.SeenAt
+	} else {
+		for _, ph := range []string{".L1", ".L2", ".L3"} {
+			if m, ok := c.Measurements["Current.Offered"+ph]; ok && (m.Value > t.OfferedA || t.OfferedAt.IsZero()) {
+				t.OfferedA, t.OfferedAt = m.Value, m.SeenAt
+			}
+		}
+	}
+	if m, ok := c.Measurements["Power.Active.Import"]; ok {
+		t.PowerW, t.PowerAt = m.Value, m.SeenAt
+	}
+	return t
 }
 
 // SchedulePeriod represents a single period in the charging schedule.
@@ -107,6 +178,13 @@ type Schedule struct {
 	ReadyBy time.Time `json:"readyBy,omitempty"` // when the target must be reached
 	NeedKWh float64   `json:"needKwh,omitempty"` // wall kWh still needed
 	Sig     string    `json:"sig,omitempty"`     // planner input signature (stickiness)
+
+	// Diagnostics (not persisted): the previous plan was kept / the window
+	// in progress was carried over unchanged.
+	Sticky    bool `json:"-"`
+	Committed bool `json:"-"`
+	// ShortfallKWh > 0: the need cannot be met before ReadyBy.
+	ShortfallKWh float64 `json:"shortfallKwh,omitempty"`
 }
 
 // ActivePeriods returns all periods from non-cancelled slots.
@@ -139,7 +217,11 @@ type Scheduler struct {
 	skipParams    map[string]string // parameters for the skip reason template
 
 	notifyCh chan struct{} // trigger immediate recompute + control
-	cancel   context.CancelFunc
+	pokeCh   chan struct{} // trigger charging control only
+
+	hookPlugKnown, hookPlugged bool // last plug state seen by OnConnectorStatus
+	lastPlanDigest             string
+	cancel                     context.CancelFunc
 
 	debounceMu    sync.Mutex
 	debounceTimer *time.Timer
@@ -166,6 +248,29 @@ type Scheduler struct {
 	profileBackoffUntil   time.Time
 	profileDeferredLogged time.Time
 	profileDeferredWhy    string
+	profileNextAllowed    time.Time
+	lastProfileOp         *profileOp
+	userPriorityUntil     time.Time // user writes skip spacing/backoff until then
+	attention             string    // non-empty: the charger does not follow, user should look
+
+	// controlMu serializes charging control (loop, mode timer, HTTP) and
+	// the completion of charger commands (ops.go).
+	controlMu sync.Mutex
+	// async: charger commands run off the caller's goroutine (runOp).
+	async bool
+	opWG  sync.WaitGroup
+	// profileInFlight: a SetChargingProfile is on its way (single flight).
+	profileInFlight atomic.Bool
+	// offSince: when mode Off was applied (RemoteStop is only a fallback
+	// if the car still draws power after offStopGrace).
+	offSince time.Time
+	// eagerTries counts paused-session starts for the current plug-in.
+	eagerTries int
+	// plugWait: why the last start waited for the car ("" = not waiting).
+	plugWait            string
+	plugConfirmPoll     func()
+	lastPlugConfirmPoll time.Time
+	plugConfirmPolls    int // requests for the current plug-in
 
 	// Finishing recovery (see recoverFinishing): when the OCPP connection
 	// was last dropped to unstick Finishing, and whether a start is due as
@@ -178,6 +283,7 @@ type Scheduler struct {
 	// SuspendedEVSE inside a charge period (watchdog).
 	pausedTxnID        int
 	evseSuspendedSince time.Time
+	evseMisses         int
 	lastFinishingStart time.Time
 
 	carLimiter        CarLimiter
@@ -227,7 +333,9 @@ func New(charger Charger, tp tariff.Provider, st *store.Store, log *slog.Logger)
 		events:   events.For(events.SourceScheduler, st),
 		log:      log.With("component", "scheduler"),
 		notifyCh: make(chan struct{}, 1),
+		pokeCh:   make(chan struct{}, 1),
 		cancel:   cancel,
+		async:    true,
 	}
 	s.loadPersistedSchedule()
 	// The charger keeps its profile across our restarts; remembering what it
@@ -437,8 +545,8 @@ func (s *Scheduler) CancelSlot(date string) bool {
 	)
 	if found {
 		s.saveCurrent()
-		// If we were charging in this slot's period, stop
-		s.controlCharging()
+		s.markUserAction()
+		s.NotifyImmediate()
 	}
 	return found
 }
@@ -469,8 +577,8 @@ func (s *Scheduler) RestoreSlot(date string) bool {
 	)
 	if found {
 		s.saveCurrent()
-		// If we're now in this slot's period, start charging
-		s.controlCharging()
+		s.markUserAction()
+		s.NotifyImmediate()
 	}
 	return found
 }
@@ -535,24 +643,31 @@ func (s *Scheduler) detectMissedPeriods(prev *Schedule) {
 			s.log.Debug("missed-period overlap query failed", "err", err)
 			continue
 		}
-		if overlaps {
-			continue
-		}
-
 		hrs := p.End.Sub(p.Start).Hours()
 		plannedKWh := math.Round(p.Power/1000*hrs*100) / 100
-
-		s.log.Warn("scheduled charging period missed (no session overlap)",
-			"start", p.Start, "end", p.End, "plannedKWh", plannedKWh, "source", p.Source)
-		s.events.Warn(events.ActionMissedPeriod,
-			map[string]any{
-				"start":      p.Start.Format(time.RFC3339),
-				"end":        p.End.Format(time.RFC3339),
-				"plannedKWh": plannedKWh,
-				"source":     p.Source,
-			},
-			map[string]any{"reason": "no_overlapping_session"},
-		)
+		input := map[string]any{
+			"start":      p.Start.Format(time.RFC3339),
+			"end":        p.End.Format(time.RFC3339),
+			"plannedKWh": plannedKWh,
+			"source":     p.Source,
+		}
+		if !overlaps {
+			// No session at all: the car was not plugged in. Expected, not
+			// a fault (the planner re-plans from the next SoC reading).
+			s.log.Info("scheduled charging period passed without the car", "start", p.Start, "end", p.End)
+			s.events.Info(events.ActionMissedPeriod, input, map[string]any{"reason": "car_not_plugged"})
+			continue
+		}
+		// A session was open; sessions stay open while paused, so check
+		// that energy actually flowed in the period.
+		kwh, known, err := s.store.ChargedEnergy(p.Start, p.End)
+		if err != nil || !known || kwh >= 0.1*plannedKWh || kwh >= 0.5 {
+			continue
+		}
+		s.log.Warn("scheduled charging period missed (plugged, no energy)",
+			"start", p.Start, "end", p.End, "plannedKWh", plannedKWh, "chargedKWh", kwh, "source", p.Source)
+		s.events.Warn(events.ActionMissedPeriod, input,
+			map[string]any{"reason": "no_energy", "chargedKWh": math.Round(kwh*100) / 100})
 	}
 }
 
@@ -575,14 +690,41 @@ func (s *Scheduler) Notify() {
 	})
 }
 
-// HasActiveTransaction reports whether a session must be protected from schedule cancellation.
-func (s *Scheduler) HasActiveTransaction() bool {
-	cpID := s.store.GetDefault("zappi.charge_box_id", "")
-	if cpID == "" {
-		return false
+// NotifyUser is Notify for a user's schedule edit: the resulting profile
+// write (if any) uses the user's share of the write budget, so it is not
+// delayed by spacing or backoff of automatic writes.
+func (s *Scheduler) NotifyUser() {
+	s.markUserAction()
+	s.Notify()
+}
+
+// NotifyRates is called when the known prices change: re-plan now.
+func (s *Scheduler) NotifyRates() {
+	s.events.Info(events.ActionRatesChanged, nil, map[string]any{"replan": true})
+	s.NotifyImmediate()
+}
+
+// OnConnectorStatus routes a StatusNotification: a plug-state change
+// re-plans, anything else only re-runs charging control.
+func (s *Scheduler) OnConnectorStatus(status string) {
+	plugged := isPluggedIn(status) || status == "Finishing"
+	s.mu.Lock()
+	changed := !s.hookPlugKnown || plugged != s.hookPlugged
+	s.hookPlugKnown, s.hookPlugged = true, plugged
+	s.mu.Unlock()
+	if changed {
+		s.NotifyImmediate()
+		return
 	}
-	_, txnID, connected := s.charger.ConnectorStatus(cpID, 1)
-	return connected && txnID > 0
+	s.Poke()
+}
+
+// Poke runs charging control soon, without re-planning.
+func (s *Scheduler) Poke() {
+	select {
+	case s.pokeCh <- struct{}{}:
+	default:
+	}
 }
 
 // NotifyImmediate triggers an immediate recompute and charge control check.
@@ -682,10 +824,15 @@ func (s *Scheduler) applyPendingMode() {
 //   - schedules a follow-up recompute via NotifyImmediate so the schedule
 //     view reflects the new mode (e.g., Off→Schedule needs to recompute)
 func (s *Scheduler) OnModeChanged(oldMode, newMode string) {
-	s.mu.Lock()
+	s.controlMu.Lock()
 	s.lastStartSent = time.Time{}
 	s.lastStopSent = time.Time{}
-	s.mu.Unlock()
+	s.offSince = time.Time{}
+	if newMode == "off" {
+		s.offSince = timeNow()
+	}
+	s.controlMu.Unlock()
+	s.markUserAction()
 
 	s.events.Info(events.ActionModeChange,
 		map[string]any{"old": oldMode, "new": newMode},
@@ -710,7 +857,7 @@ func (s *Scheduler) UpdateSoC(energyKWh float64) {
 		return
 	}
 	currentSoC := s.store.GetFloat("scheduler.current_soc", 0)
-	newSoC := math.Min(100, currentSoC+(energyKWh/capacity*100))
+	newSoC := math.Min(100, currentSoC+(energyKWh*chargeEfficiency/capacity*100))
 	_ = s.store.Set("scheduler.current_soc", fmt.Sprintf("%.1f", newSoC))
 	s.log.Info("SoC updated after session",
 		"energy", energyKWh,
@@ -757,6 +904,8 @@ func (s *Scheduler) loop(ctx context.Context) {
 			}
 		case <-controlTicker.C:
 			s.controlCharging()
+		case <-s.pokeCh:
+			s.controlCharging()
 		case <-s.notifyCh:
 			if isScheduleMode() {
 				s.recompute()
@@ -775,54 +924,66 @@ func isPluggedIn(status string) bool {
 	return false
 }
 
-// isVehiclePlugBlocked returns (blocked, skipReason). It blocks only when the
-// plug check is enabled, Renault reports unplugged, AND that reading is fresh
-// enough to trust over the OCPP physical plug signal. Stale readings are
-// ignored because the Renault API can lag behind reality by up to one poll
-// interval, without this check, a "0" cached from before the user plugged
-// in would block a legitimate charge until the next Renault poll.
-//
-// vehicle.plug_status / battery_timestamp are refreshed by the poller's 15-min
-// battery tier plus a ~1-min debounced poll on every real plug/unplug socket
-// transition, so a genuine plug-in clears the block within ~1 min and maxAge
-// (2×poll_interval, min 30 min) still bounds a stale unplugged reading.
-func (s *Scheduler) isVehiclePlugBlocked() (blocked bool, skipReason string) {
+// plugConfirmSlack: the car's own timestamp may be slightly earlier than the
+// charger's plug-in notification.
+const plugConfirmSlack = 5 * time.Minute
+
+// plugConfirmPollEvery: while a start waits for the car's confirmation, ask
+// the Renault poller for a fresh reading at most this often.
+const plugConfirmPollEvery = 2 * time.Minute
+
+// isVehiclePlugBlocked returns (blocked, reason). With the plug check on, a
+// start needs positive confirmation from the car: Renault reports it plugged
+// in, in a reading the car took after this plug-in (car timestamp no earlier
+// than plugConfirmSlack before the charger's plug-in transition). Anything
+// else blocks: "unplugged" (the car says so), "unconfirmed" (no reading
+// since this plug-in yet), "no_data". So a car that is not ours never gets a
+// RemoteStart, even when our car's data is old (car parked elsewhere).
+func (s *Scheduler) isVehiclePlugBlocked() (blocked bool, reason string) {
 	if !s.store.GetBool("vehicle.require_plug_check", false) {
 		return false, ""
 	}
-	if s.store.GetDefault("vehicle.plug_status", "") != "0" {
-		return false, ""
-	}
-	ts := s.store.GetDefault("vehicle.battery_timestamp", "")
-	parsed, err := time.Parse(time.RFC3339, ts)
+	carTS, err := time.Parse(time.RFC3339, s.store.GetDefault("vehicle.battery_timestamp", ""))
 	if err != nil {
-		return false, "no_timestamp"
+		return true, "no_data"
 	}
-	pollInterval := s.store.GetInt("vehicle.poll_interval", 15)
-	maxAge := 2 * time.Duration(pollInterval) * time.Minute
-	if maxAge < 30*time.Minute {
-		maxAge = 30 * time.Minute
+	plugIn, ok := s.store.LastPlugIn()
+	fresh := !ok || !carTS.Before(plugIn.Add(-plugConfirmSlack))
+	switch {
+	case !fresh:
+		return true, "unconfirmed"
+	case s.store.GetDefault("vehicle.plug_status", "") != "1":
+		return true, "unplugged"
 	}
-	if timeNow().Sub(parsed) > maxAge {
-		return false, "stale_data"
-	}
-	return true, ""
+	return false, ""
 }
 
-// recordPlugCheckSkip emits a system event when a fresh start is about to fire
-// despite Renault reporting unplugged. Gated on lastStartSent so it only fires
-// once per cooldown window, otherwise the 30s controlTicker would spam events.
-func (s *Scheduler) recordPlugCheckSkip(reason, mode, cpID string) {
-	if reason == "" {
-		return
+// SetPlugConfirmPoller wires a request for a fresh car reading (Renault poll),
+// used while a start waits for the car to confirm it is plugged in.
+func (s *Scheduler) SetPlugConfirmPoller(fn func()) {
+	s.mu.Lock()
+	s.plugConfirmPoll = fn
+	s.mu.Unlock()
+}
+
+// requestPlugConfirmation asks for a fresh car reading, rate limited.
+func (s *Scheduler) requestPlugConfirmation() {
+	now := timeNow()
+	s.mu.Lock()
+	fn := s.plugConfirmPoll
+	every := plugConfirmPollEvery
+	if s.plugConfirmPolls >= 10 { // a car that is not ours may stay for hours
+		every = 15 * time.Minute
 	}
-	if !s.lastStartSent.IsZero() && time.Since(s.lastStartSent) < remoteCmdCooldown {
-		return
+	due := now.Sub(s.lastPlugConfirmPoll) >= every
+	if due {
+		s.lastPlugConfirmPoll = now
+		s.plugConfirmPolls++
 	}
-	s.events.Info(events.ActionControlCharging,
-		map[string]any{"mode": mode, "cpID": cpID, "plugStatus": "0"},
-		map[string]any{"plugCheckSkipped": reason, "action": "start"},
-	)
+	s.mu.Unlock()
+	if fn != nil && due {
+		fn()
+	}
 }
 
 // remoteCmdCooldown is the minimum interval between sending the same type of
@@ -830,11 +991,23 @@ func (s *Scheduler) recordPlugCheckSkip(reason, mode, cpID string) {
 // re-sending during this window queues duplicates.
 const remoteCmdCooldown = 5 * time.Minute
 
-// controlCharging starts or stops transactions based on the current mode and schedule.
+// controlCharging starts transactions and steers the charger profile based on
+// the current mode and schedule.
 func (s *Scheduler) controlCharging() {
 	mode := s.store.GetDefault("charger.mode", "schedule")
 	s.controlChargingInternal(mode, false)
 }
+
+// offStopGrace: in Off, a RemoteStop is sent only if the car still draws
+// power this long after the mode was applied (the hold did not take).
+const offStopGrace = 2 * time.Minute
+
+// suspendedEVSEGrace: a held EVSE inside a charge window for this long means
+// the charger does not follow the profile grosz believes it holds.
+const suspendedEVSEGrace = 3 * time.Minute
+
+// maxEagerTries: paused-session RemoteStarts per plug-in.
+const maxEagerTries = 2
 
 // controlChargingInternal is the workhorse of controlCharging, with two
 // extras to support explicit user-driven mode switches via OnModeChanged:
@@ -843,7 +1016,15 @@ func (s *Scheduler) controlCharging() {
 //   - forced: bypasses the SuspendedEV early-return so an explicit user
 //     click on Force still attempts a RemoteStartTransaction (Zappi may
 //     ignore it, but the user's intent is honored and recorded).
+//
+// Pausing is always a profile write: grosz never sends RemoteStop for plan
+// reasons (a stopped Zappi parks in Finishing and rejects RemoteStart until
+// re-plug). The only RemoteStop left is Off's fallback when the car keeps
+// drawing power after the hold should have taken.
 func (s *Scheduler) controlChargingInternal(mode string, forced bool) {
+	s.controlMu.Lock()
+	defer s.controlMu.Unlock()
+
 	cpID := s.store.GetDefault("zappi.charge_box_id", "")
 	if cpID == "" {
 		return
@@ -871,20 +1052,33 @@ func (s *Scheduler) controlChargingInternal(mode string, forced bool) {
 	plugNow := pluggedIn || status == "Finishing"
 	justUnplugged := s.lastPlugged && !plugNow
 	s.lastPlugged = plugNow
+	if !plugNow {
+		s.eagerTries = 0
+		s.mu.Lock()
+		s.plugWait = ""
+		s.plugConfirmPolls = 0
+		s.mu.Unlock()
+	}
+	s.mu.RLock()
+	sched := s.current
+	s.mu.RUnlock()
 	if mode == "schedule" {
-		s.mu.RLock()
-		cur := s.current
-		s.mu.RUnlock()
-		s.manageCarLimit(cur, plugNow, justUnplugged)
+		s.manageCarLimit(sched, plugNow, justUnplugged)
+	}
+
+	// The profile follows the mode in every state, before anything else:
+	// it is what actually lets the car charge or holds it.
+	if mode == "schedule" {
+		s.applyProfile(mode, sched)
+	} else {
+		s.applyProfile(mode, nil)
 	}
 
 	// Car declared it's done charging (battery full or EV decision). The OCPP
-	// handler eagerly finalizes the DB session on this transition. Don't send
-	// RemoteStopTransaction (Zappi ignores it in this state) and don't start
+	// handler eagerly finalizes the DB session on this transition. Don't start
 	// a new transaction; the connector still reports the open OCPP transaction
-	// until unplug. Logged at Debug to avoid filling the journal every 30s.
-	// User-forced mode changes bypass this gate so an explicit click still
-	// gets a RemoteStartTransaction attempt.
+	// until unplug. User-forced mode changes bypass this gate so an explicit
+	// click still gets a RemoteStartTransaction attempt.
 	if status == "SuspendedEV" && !forced {
 		s.log.Debug("car suspended charging, waiting for unplug", "cpID", cpID, "txnID", txnID, "mode", mode)
 		return
@@ -895,35 +1089,16 @@ func (s *Scheduler) controlChargingInternal(mode string, forced bool) {
 	switch mode {
 	case "off":
 		if hasTransaction {
-			s.sendStop(cpID, txnID, "off")
+			s.offFallbackStop(cpID, txnID, status)
 		}
 	case "force":
-		if pluggedIn {
-			s.ensureUnthrottled(cpID)
-		}
 		if pluggedIn && !hasTransaction {
-			blocked, skipReason := s.isVehiclePlugBlocked()
-			if blocked {
-				s.log.Warn("charge blocked by vehicle plug check", "cpID", cpID, "mode", "force")
-				s.events.Warn(events.ActionControlCharging,
-					map[string]any{"mode": "force", "cpID": cpID},
-					map[string]any{"blocked": "vehicle_plug_check", "plugStatus": "0"},
-				)
+			if !s.startAllowedByPlugCheck(cpID, "force") {
 				return
 			}
-			s.recordPlugCheckSkip(skipReason, "force", cpID)
 			_ = s.sendStartForced(cpID, "force", suspendedEVOverride) // logged and recorded inside
 		}
 	default: // "schedule"
-		s.mu.RLock()
-		sched := s.current
-		s.mu.RUnlock()
-
-		// Keep the charger's profile in sync with the plan (or the hold
-		// profile); a no-op when already accepted. This tick is also the
-		// retry path after a rejected write.
-		s.applyProfile(sched)
-
 		// After a stop, Zappi parks in Finishing until re-plug. If the plan
 		// (e.g. a new manual window) wants charging, try to get out of it.
 		if status == "Finishing" && !hasTransaction {
@@ -942,21 +1117,17 @@ func (s *Scheduler) controlChargingInternal(mode string, forced bool) {
 
 		shouldCharge := IsChargeTime(sched)
 
-		if shouldCharge && !hasTransaction {
-			blocked, skipReason := s.isVehiclePlugBlocked()
-			if blocked {
-				s.log.Warn("charge blocked by vehicle plug check", "cpID", cpID, "mode", "schedule")
-				s.events.Warn(events.ActionControlCharging,
-					map[string]any{"mode": "schedule", "cpID": cpID, "shouldCharge": true},
-					map[string]any{"blocked": "vehicle_plug_check", "plugStatus": "0"},
-				)
+		switch {
+		case shouldCharge && !hasTransaction:
+			if !s.startAllowedByPlugCheck(cpID, "schedule") {
 				return
 			}
-			s.recordPlugCheckSkip(skipReason, "schedule", cpID)
 			_ = s.sendStartForced(cpID, "schedule", suspendedEVOverride) // logged and recorded inside
-		} else if !shouldCharge && hasTransaction {
+		case !shouldCharge && !hasTransaction:
+			s.eagerStart(cpID, status)
+		case !shouldCharge && hasTransaction:
 			s.idleTransaction(cpID, txnID, status, sched)
-		} else if shouldCharge && hasTransaction {
+		default: // charging time, transaction open
 			if s.pausedTxn() == txnID {
 				s.setPausedTxn(0)
 				s.events.Info(events.ActionControlCharging,
@@ -969,26 +1140,83 @@ func (s *Scheduler) controlChargingInternal(mode string, forced bool) {
 	}
 }
 
-// idleTransaction handles an open transaction outside any planned period.
-// Stopping makes Zappi park in Finishing until the cable is re-plugged, so a
-// plugged-in car is only stopped when it is done (target reached and nothing
-// more planned). Otherwise the transaction stays open and the profile's 0 W
-// period (plan gap or hold) keeps it paused; if the profile write is still
-// pending the car keeps charging rather than being stranded in Finishing.
-func (s *Scheduler) idleTransaction(cpID string, txnID int, status string, sched *Schedule) {
-	target := s.normalTarget()
-	if sched != nil && sched.Target > 0 {
-		target = sched.Target
-	} else if car := s.store.GetFloat("vehicle.soc_target", 0); car > 0 && s.store.GetDefault(settingFillRaisedFrom, "") == "" {
-		target = car
+// startAllowedByPlugCheck applies the Renault plug check before a
+// RemoteStart. While the car has not confirmed, it asks for a fresh reading
+// and reports the wait (logged once per reason, shown in the UI).
+func (s *Scheduler) startAllowedByPlugCheck(cpID, mode string) bool {
+	blocked, reason := s.isVehiclePlugBlocked()
+	s.mu.Lock()
+	changed := s.plugWait != reason
+	s.plugWait = reason
+	s.mu.Unlock()
+	if !blocked {
+		return true
 	}
-	soc := s.store.GetFloat("scheduler.current_soc", 0)
-	done := soc >= target-1 && !hasFutureCharge(sched)
+	s.requestPlugConfirmation()
+	if changed {
+		s.log.Warn("start waits for the car to confirm it is plugged in", "cpID", cpID, "mode", mode, "reason", reason)
+		s.events.Warn(events.ActionControlCharging,
+			map[string]any{"mode": mode, "cpID": cpID, "plugStatus": s.store.GetDefault("vehicle.plug_status", "")},
+			map[string]any{"blocked": "vehicle_plug_check", "reason": reason},
+		)
+	}
+	return false
+}
 
-	switch {
-	case done:
-		s.sendStopReason(cpID, txnID, "schedule", "target_reached")
-	case s.profilePausesNow():
+// eagerStart opens a paused session at plug-in (setting
+// scheduler.eager_session): once the hold is accepted, RemoteStart. The
+// charger then resumes by itself when the hold expires at the planned start,
+// and MeterValues report Current.Offered while paused. Without a confirmed
+// hold nothing is started (the planned start sends RemoteStart as before).
+func (s *Scheduler) eagerStart(cpID, status string) {
+	if status != "Preparing" || !s.store.GetBool("scheduler.eager_session", false) {
+		return
+	}
+	if s.eagerTries >= maxEagerTries {
+		return
+	}
+	ip := s.installed()
+	if ip.State != "plan" || ip.WrittenAt.IsZero() || ip.limitAt(timeNow()) != 0 {
+		return // hold not confirmed: never open an unrestricted session
+	}
+	if !s.startAllowedByPlugCheck(cpID, "schedule") {
+		return
+	}
+	if err := s.sendStartForced(cpID, "eager", false); err != nil && errors.Is(err, errStartCooldown) {
+		return
+	}
+	s.eagerTries++
+}
+
+// offFallbackStop ends a session in Off only when the hold did not take: the
+// car is still drawing power offStopGrace after Off was applied.
+func (s *Scheduler) offFallbackStop(cpID string, txnID int, status string) {
+	now := timeNow()
+	if s.offSince.IsZero() {
+		s.offSince = now
+	}
+	if now.Sub(s.offSince) < offStopGrace {
+		return
+	}
+	tel := s.charger.Telemetry(cpID, 1)
+	drawing := status == "Charging"
+	if tel.powerFresh(now) {
+		drawing = tel.PowerW >= 500
+	}
+	if !drawing {
+		return
+	}
+	s.sendStopReason(cpID, txnID, "off", "hold_not_effective")
+}
+
+// idleTransaction handles an open transaction outside any planned period.
+// The transaction always stays open: the profile's 0 W hold pauses it
+// (SuspendedEVSE) and its expiry resumes it at the next planned start. If
+// the hold is not on the charger yet, the car keeps charging a little rather
+// than being stranded in Finishing by a RemoteStop.
+func (s *Scheduler) idleTransaction(cpID string, txnID int, status string, sched *Schedule) {
+	soc := s.store.GetFloat("scheduler.current_soc", 0)
+	if s.profilePausesNow() {
 		if s.pausedTxn() != txnID {
 			s.setPausedTxn(txnID)
 			why := "plan_gap"
@@ -1001,24 +1229,19 @@ func (s *Scheduler) idleTransaction(cpID string, txnID int, status string, sched
 				map[string]any{"action": "pause", "why": why},
 			)
 		}
-	default:
-		// The charger doesn't hold our profile yet (write deferred by the
-		// Zappi quota or backoff). Never stop here: a RemoteStop parks Zappi
-		// in Finishing and it rejects every RemoteStart until the cable is
-		// re-plugged, stranding the car. Charging a little outside the plan
-		// costs far less; the target check above still ends the session.
-		if s.holdLogged != txnID {
-			s.holdLogged = txnID
-			why := "charger_idle_profile_pending"
-			if status == "Charging" {
-				why = "charging_profile_pending"
-			}
-			s.log.Info("transaction kept open, profile not yet in sync", "txn", txnID, "status", status)
-			s.events.Info(events.ActionControlCharging,
-				map[string]any{"mode": "schedule", "cpID": cpID, "txnID": txnID, "status": status, "soc": soc},
-				map[string]any{"action": "keep_open", "why": why},
-			)
+		return
+	}
+	if s.holdLogged != txnID {
+		s.holdLogged = txnID
+		why := "charger_idle_profile_pending"
+		if status == "Charging" {
+			why = "charging_profile_pending"
 		}
+		s.log.Info("transaction kept open, profile not yet in sync", "txn", txnID, "status", status)
+		s.events.Info(events.ActionControlCharging,
+			map[string]any{"mode": "schedule", "cpID": cpID, "txnID": txnID, "status": status, "soc": soc},
+			map[string]any{"action": "keep_open", "why": why},
+		)
 	}
 }
 
@@ -1034,32 +1257,62 @@ func (s *Scheduler) setPausedTxn(id int) {
 	s.mu.Unlock()
 }
 
-// watchSuspendedEVSE flags a charge period where the charger keeps the car
-// paused (stale / unaccepted profile). After 10 minutes it forces a profile
-// rewrite (still within budget) and records why.
+// watchSuspendedEVSE checks, by effect, that the charger follows the profile
+// inside a charge window: if the EVSE holds power back (fresh
+// Current.Offered below 6 A; the status string alone can be stale) for
+// suspendedEVSEGrace after the last write, the belief is reset so the next
+// pass rewrites the window profile. Re-arms every 15 minutes; after the
+// second miss the UI shows that the charger needs attention.
 func (s *Scheduler) watchSuspendedEVSE(cpID string, txnID int, status string) {
-	if status != "SuspendedEVSE" {
+	now := timeNow()
+	if !s.evseHolds(cpID, status, now) {
+		s.mu.RLock()
+		att := s.attention
+		s.mu.RUnlock()
+		if s.evseSuspendedSince.IsZero() && att == "" {
+			return
+		}
 		s.evseSuspendedSince = time.Time{}
+		s.evseMisses = 0
+		s.mu.Lock()
+		s.attention = ""
+		s.mu.Unlock()
 		return
 	}
-	now := timeNow()
 	if s.evseSuspendedSince.IsZero() {
 		s.evseSuspendedSince = now
 		return
 	}
-	if now.Sub(s.evseSuspendedSince) < 10*time.Minute {
+	last := s.installed().WrittenAt
+	if now.Sub(s.evseSuspendedSince) < suspendedEVSEGrace || now.Sub(last) < suspendedEVSEGrace {
 		return
 	}
-	s.evseSuspendedSince = now // re-arm
-	s.log.Warn("charger paused during a planned charge period, re-sending profile", "txn", txnID)
-	s.events.Warn(events.ActionControlCharging,
+	s.evseSuspendedSince = now.Add(15*time.Minute - suspendedEVSEGrace) // re-arm in 15 min
+	s.evseMisses++
+	if s.evseMisses >= 2 {
+		s.mu.Lock()
+		s.attention = "charger_not_following"
+		s.mu.Unlock()
+	}
+	s.log.Warn("charger holds power during a planned charge period, re-sending profile", "txn", txnID, "misses", s.evseMisses)
+	s.events.Warn(events.ActionVerifyEffect,
 		map[string]any{"mode": "schedule", "cpID": cpID, "txnID": txnID, "status": status},
-		map[string]any{"action": "resync_profile", "reason": "suspended_evse_in_charge_period"},
+		map[string]any{"action": "resync_profile", "reason": "evse_holds_in_charge_period", "misses": s.evseMisses},
 	)
 	s.setInstalled(installedProfile{}) // unknown: rewrite (still budgeted)
+	s.applyProfile("schedule", s.currentSchedule())
 }
 
-func (s *Scheduler) sendStartForced(cpID, mode string, suspendedEVOverride bool) error {
+func (s *Scheduler) currentSchedule() *Schedule {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.current
+}
+
+// sendStartForced sends RemoteStartTransaction without waiting for the
+// answer. It returns errStartCooldown when one was sent recently (nothing is
+// sent); otherwise nil, and then (optional) receives the outcome.
+func (s *Scheduler) sendStartForced(cpID, mode string, suspendedEVOverride bool, then ...func(error)) error {
 	if !s.lastStartSent.IsZero() && time.Since(s.lastStartSent) < remoteCmdCooldown {
 		s.log.Debug("remote start already sent, waiting for cloud proxy",
 			"sentAgo", time.Since(s.lastStartSent).Round(time.Second))
@@ -1068,27 +1321,29 @@ func (s *Scheduler) sendStartForced(cpID, mode string, suspendedEVOverride bool)
 	idTag := s.store.GetDefault("zappi.id_tag", "grosz")
 	s.log.Info("starting charge", "cpID", cpID, "mode", mode, "suspendedEVOverride", suspendedEVOverride)
 	s.lastStartSent = time.Now()
-	err := s.charger.RemoteStartTransaction(cpID, idTag, 1)
-	if err != nil {
-		s.log.Warn("failed to start charge", "err", err)
-	} else {
-		_ = s.store.InsertChartMarker("start", time.Now())
-	}
-	result := resultFromErr(err, "start")
-	if suspendedEVOverride {
-		result["suspendedEVOverride"] = true
-	}
-	emitControlCharging(s, err,
-		map[string]any{"mode": mode, "cpID": cpID},
-		result,
-	)
-	return err
+	s.runOp(func() error { return s.charger.RemoteStartTransaction(cpID, idTag, 1) }, func(err error) {
+		if err != nil {
+			s.log.Warn("failed to start charge", "err", err)
+		}
+		// The "start" chart marker comes from the meter (power rising), not
+		// from here: a session may open paused.
+		result := resultFromErr(err, "start")
+		if suspendedEVOverride {
+			result["suspendedEVOverride"] = true
+		}
+		emitControlCharging(s, err, map[string]any{"mode": mode, "cpID": cpID}, result)
+		for _, fn := range then {
+			fn(err)
+		}
+	})
+	return nil
 }
 
 func (s *Scheduler) sendStop(cpID string, txnID int, mode string) {
 	s.sendStopReason(cpID, txnID, mode, "")
 }
 
+// sendStopReason sends RemoteStopTransaction without waiting for the answer.
 func (s *Scheduler) sendStopReason(cpID string, txnID int, mode, reason string) {
 	if !s.lastStopSent.IsZero() && time.Since(s.lastStopSent) < remoteCmdCooldown {
 		s.log.Debug("remote stop already sent, waiting for cloud proxy",
@@ -1097,21 +1352,18 @@ func (s *Scheduler) sendStopReason(cpID string, txnID int, mode, reason string) 
 	}
 	s.log.Info("stopping charge", "cpID", cpID, "mode", mode, "txn", txnID)
 	s.lastStopSent = time.Now()
-	err := s.charger.RemoteStopTransaction(cpID, txnID)
-	if err != nil {
-		s.log.Warn("failed to stop charge", "err", err)
-	}
-	// "stop" chart marker is emitted by the OCPP handler when the resulting
-	// StopTransaction arrives, so the timestamp matches the actual stop time
-	// (and we don't double-mark when the EV stops on its own).
-	result := resultFromErr(err, "stop")
-	if reason != "" {
-		result["reason"] = reason
-	}
-	emitControlCharging(s, err,
-		map[string]any{"mode": mode, "cpID": cpID, "txnID": txnID},
-		result,
-	)
+	s.runOp(func() error { return s.charger.RemoteStopTransaction(cpID, txnID) }, func(err error) {
+		if err != nil {
+			s.log.Warn("failed to stop charge", "err", err)
+		}
+		// "stop" chart marker is emitted by the OCPP handler when the
+		// resulting StopTransaction arrives.
+		result := resultFromErr(err, "stop")
+		if reason != "" {
+			result["reason"] = reason
+		}
+		emitControlCharging(s, err, map[string]any{"mode": mode, "cpID": cpID, "txnID": txnID}, result)
+	})
 }
 
 // emitControlCharging chooses Info or Warn for the controlCharging action
@@ -1181,9 +1433,25 @@ func (s *Scheduler) recompute() {
 		result["periods"] = len(sched.ActivePeriods())
 		result["target"] = sched.Target
 		result["needKwh"] = sched.NeedKWh
-		if prev != nil && prev.Sig == sched.Sig {
+		if sched.Sticky {
 			result["sticky"] = true
 		}
+		if sched.Committed {
+			result["committedWindow"] = true
+		}
+	}
+	// Log and persist only when the plan changed: most recomputes (status
+	// notifications, SoC polls) produce the same plan.
+	digest := planDigest(sched, mode)
+	s.mu.Lock()
+	unchanged := digest == s.lastPlanDigest
+	s.lastPlanDigest = digest
+	s.mu.Unlock()
+	if unchanged {
+		s.log.Debug("plan unchanged", "mode", mode, "soc", in.SoC)
+		s.applyProfile("schedule", sched)
+		s.fireOnRecompute()
+		return
 	}
 	s.log.Info("plan computed", "mode", mode, "soc", in.SoC, "result", result)
 	s.events.Info(events.ActionRecompute,
@@ -1196,9 +1464,25 @@ func (s *Scheduler) recompute() {
 		result,
 	)
 
-	s.applyProfile(sched)
+	s.applyProfile("schedule", sched)
 	s.saveCurrent()
 	s.fireOnRecompute()
+}
+
+// planDigest identifies what a plan asks the charger to do.
+func planDigest(sched *Schedule, mode string) string {
+	var b strings.Builder
+	b.WriteString(mode)
+	if sched != nil {
+		fmt.Fprintf(&b, "|%.0f|%.1f", sched.Target, sched.NeedKWh)
+		for _, slot := range sched.Slots {
+			fmt.Fprintf(&b, "|%s:%v", slot.Date, slot.Cancelled)
+			for _, p := range slot.Periods {
+				fmt.Fprintf(&b, ";%d-%d:%.0f:%s:%s:%.0f", p.Start.Unix(), p.End.Unix(), p.Power, p.Source, p.Reason, p.FillSoC)
+			}
+		}
+	}
+	return b.String()
 }
 
 // skipText maps a planner mode with an empty plan to the UI's skip-reason
@@ -1259,10 +1543,11 @@ func (s *Scheduler) planInput(prev *Schedule) PlanInput {
 
 	dh, dm := parseHHMM(st.GetDefault("scheduler.departure_time", "07:00"), 7, 0)
 
-	plugged := false
+	plugged, plugUnknown := false, false
 	if cpID := st.GetDefault("zappi.charge_box_id", ""); cpID != "" {
 		status, _, connected := s.charger.ConnectorStatus(cpID, 1)
 		plugged = connected && (isPluggedIn(status) || status == "Finishing")
+		plugUnknown = !connected
 	}
 
 	pattern, days, err := st.PlugPattern(now.Add(-28*24*time.Hour), now, loc)
@@ -1280,6 +1565,7 @@ func (s *Scheduler) planInput(prev *Schedule) PlanInput {
 		Loc:            loc,
 		Rates:          rates,
 		SoC:            st.GetFloat("scheduler.current_soc", 0),
+		SoCUnknown:     st.GetFloat("scheduler.current_soc", 0) <= 0 && st.GetDefault("vehicle.battery_timestamp", "") == "",
 		BatteryKWh:     st.GetFloat("scheduler.battery_capacity", 52),
 		Efficiency:     chargeEfficiency,
 		PowerW:         power,
@@ -1295,6 +1581,7 @@ func (s *Scheduler) planInput(prev *Schedule) PlanInput {
 		CheapFillPrice: st.GetFloat("scheduler.cheap_fill_price", 0.45),
 		CheapFillSoC:   st.GetFloat("scheduler.cheap_fill_soc", 100),
 		PluggedNow:     plugged,
+		PlugUnknown:    plugUnknown,
 		PlugPattern:    pattern,
 		DailyKWh:       s.dailyKWh(now),
 		Forces:         forces,

@@ -1,7 +1,7 @@
 import type { Translations } from './index';
 
 const de: Translations = {
-  'charger.statePausedGap': 'Pausiert (geplante Lücke)',
+  'charger.statePausedGap': 'Pausiert (wartet auf Zeitplan)',
   'charger.mode': 'Lademodus',
   'price.percentileLower': 'Perzentil der grünen Grenze',
   'price.percentileUpper': 'Perzentil der roten Grenze',
@@ -13,7 +13,6 @@ const de: Translations = {
   'schedule.automatic': 'Automatisch',
   'schedule.more': 'Weitere Aktionen',
   'schedule.automaticSkipped': 'Automatisches Laden übersprungen: {reason}',
-  'schedule.deferred': 'Die laufende Ladesitzung ist geschützt. Änderungen an Zeitfenstern gelten nach ihrem Ende.',
   'schedule.debounce': 'Änderungen an Zeitfenstern werden nach 5 Sekunden übernommen.',
   'schedule.maxPower': 'Geladen wird mit der eingestellten Maximalleistung.',
   'price.scheduleVisible': 'Laden für den sichtbaren Zeitraum planen',
@@ -63,8 +62,8 @@ const de: Translations = {
   'passkey.failed': 'Registrierung fehlgeschlagen',
 
   // Charger Status
-  'charger.heading': 'Ladestatus',
-  'charger.modeOff': 'Aus',
+  'charger.heading': 'Ladestation',
+  'charger.modeOff': 'Pause',
   'charger.modeSchedule': 'Zeitplan',
   'charger.modeForce': 'Sofort',
   'charger.noChargers': 'Keine Ladeger\u00e4te verbunden',
@@ -103,12 +102,12 @@ const de: Translations = {
   'price.removeBlock': 'Sperre {range} entfernen',
 
   // Grid Status
-  'grid.heading': 'Netzstatus',
+  'grid.heading': 'Netz',
   'grid.noData': 'Keine Z\u00e4hlerdaten verf\u00fcgbar',
   'grid.phase': 'Phase {n}',
 
   // Car Status
-  'car.heading': 'Fahrzeugstatus',
+  'car.heading': 'Fahrzeug',
   'car.noData': 'Keine Fahrzeugdaten',
   'car.vehicle': 'Fahrzeug',
   'car.range': 'Reichweite',
@@ -136,7 +135,6 @@ const de: Translations = {
   'car.chargeLimitSaved': 'Gespeichert',
   'car.chargeLimitError': 'Ladelimit konnte nicht aktualisiert werden',
   'camera.label': 'Live-Kamerabild des Autos',
-  'camera.live': 'Live',
   'camera.connecting': 'Verbindung zur Kamera…',
   'camera.unavailable': 'Kamera nicht verfügbar',
   'camera.unsupported': 'Dieser Browser kann den Kamerastream nicht abspielen',
@@ -171,11 +169,6 @@ const de: Translations = {
   'schedule.chargeNow': 'Jetzt {hours} h laden',
   'schedule.skipTonight': 'Heute Nacht aussetzen',
   'schedule.skipTonightHint': 'Sperrt das Laden bis {time}',
-  'schedule.profile.inSync': 'Ladeprofil: synchron',
-  'schedule.profile.pending': 'Ladeprofil: ausstehend',
-  'schedule.profile.limited': 'Ladeprofil: ausstehend (Schreiblimit)',
-  'schedule.profile.writes': 'Profilschreibvorgänge in der letzten Stunde: {writes}/{budget}',
-  'schedule.profile.paused': 'Sitzung bis zum nächsten Block pausiert',
   'schedule.start': 'Beginn',
   'schedule.end': 'Ende',
   'schedule.save': 'Speichern',
@@ -256,7 +249,7 @@ const de: Translations = {
   'console.open': 'OCPP-Konsole',
   'console.openButton': 'Öffnen',
   'console.title': 'OCPP-Konsole',
-  'console.warning': 'Befehle gehen an das echte Ladegerät. Reset, ChangeAvailability, SetChargingProfile und ähnliche Anfragen beeinflussen das Laden, und die Zappi akzeptiert nur 24 Profilschreibvorgänge pro Stunde.',
+  'console.warning': 'Befehle gehen an das echte Ladegerät. Reset, ChangeAvailability, SetChargingProfile und ähnliche Anfragen beeinflussen das Laden. Die myenergi-Cloud lehnt Profile mit einer Pause vor einem Ladezeitraum ab, und die Zappi akzeptiert höchstens 24 Profilschreibvorgänge pro Stunde.',
   'console.filter': 'Nachrichten filtern',
   'console.filterPlaceholder': 'Nach Aktion oder Inhalt filtern',
   'console.hideAction': '{action} ausblenden',
@@ -399,6 +392,23 @@ const de: Translations = {
   'renault.tfaSuccess': 'Verifiziert. MyRenault-Abfrage fortgesetzt.',
   'renault.reauthBanner': 'MyRenault muss erneut verifiziert werden',
   'renault.reauthFix': 'Verifizieren',
+  'apply.applied': 'Ladestation aktualisiert {time}',
+  'apply.sending': 'Wird an die Ladestation gesendet…',
+  'apply.refused': 'Ladestation hat die Änderung abgelehnt, neuer Versuch um {time}',
+  'apply.timeout': 'Keine Antwort der Ladestation, neuer Versuch um {time}',
+  'apply.rateLimited': 'Änderungslimit erreicht, wird um {time} übernommen',
+  'apply.attention': 'Die Ladestation folgt dem Plan nicht. Bleibt es so, Kabel neu einstecken.',
+  'apply.chargingUntil': 'Laden erlaubt bis {time}',
+  'apply.chargingNow': 'Laden erlaubt',
+  'apply.pausedUntil': 'Pausiert bis {time}',
+  'apply.paused': 'Pausiert',
+  'apply.writes': 'Änderungen an der Ladestation in der letzten Stunde: {writes}/{budget}',
+  'mode.error': 'Modus konnte nicht geändert werden: {error}',
+  'settings.eagerSession': 'Sitzung beim Einstecken öffnen',
+  'settings.eagerSessionHelp': 'Startet beim Einstecken sofort eine pausierte Ladesitzung. Die Ladestation beginnt dann selbst zur geplanten Zeit, auch wenn grosz oder die Internetverbindung ausfällt.',
+  'apply.waitingCar': 'Warte, bis das Auto das Einstecken bestätigt',
+  'apply.carUnplugged': 'Das Auto meldet, dass es nicht eingesteckt ist: kein Start',
+  'settings.requirePlugCheckHelp': 'Laden startet erst, wenn das Auto selbst nach diesem Einstecken meldet, dass es eingesteckt ist. Ein anderes Auto an der Ladestation bekommt nie einen Start.',
 };
 
 export default de;

@@ -274,3 +274,134 @@ func TestPlan_ChargeModeLatchedWhilePlugged(t *testing.T) {
 	_, mode = Plan(in)
 	assert.Equal(t, ModeWait, mode, "unplugged: free to defer again")
 }
+
+// 2026-11-22 00:03: charging started at 00:00 as planned; three minutes
+// later a smaller need made the cheapest-N choice drop the hour in progress
+// (only 13:00 kept). The window in progress is now committed.
+func TestPlan_WindowInProgressIsCommitted(t *testing.T) {
+	start := time.Date(2026, 11, 22, 0, 0, 0, 0, waw)
+	rates := hourly(start, 0.95, 1.2, 1.2, 1.2, 1.2, 1.2, 1.2, 1.2, 1.2, 1.2, 1.2, 1.2, 1.2, 0.80, 1.2)
+	prev := &Schedule{Mode: ModeWait, Slots: []ScheduleSlot{{Date: "2026-11-22", Periods: []SchedulePeriod{
+		{Start: start, End: start.Add(time.Hour), Power: 10800, Price: 0.95, Source: sourceAuto, Reason: ReasonCheapest},
+		{Start: start.Add(13 * time.Hour), End: start.Add(14 * time.Hour), Power: 10800, Price: 0.80, Source: sourceAuto, Reason: ReasonCheapest},
+	}}}}
+	in := baseInput(start.Add(3*time.Minute), rates, 66)
+	in.Safe, in.DepartureH, in.Prev = 60, 7, prev
+
+	s, _ := Plan(in)
+	require.NotNil(t, s)
+	assert.Contains(t, starts(s), 0, "the hour being charged stays in the plan")
+	assert.True(t, s.Committed)
+
+	// Unplugged: nothing to commit.
+	in.PluggedNow = false
+	s, _ = Plan(in)
+	if s != nil {
+		assert.False(t, s.Committed)
+	}
+
+	// A block over the hour cuts it.
+	in.PluggedNow = true
+	in.Blocks = []store.ScheduleOverride{{Kind: store.OverrideKindBlock, Start: start, End: start.Add(time.Hour)}}
+	s, _ = Plan(in)
+	require.NotNil(t, s)
+	assert.NotContains(t, starts(s), 0)
+}
+
+// Unknown plug state (charger offline, e.g. right after a deploy) keeps the
+// commitment.
+func TestPlan_CommitmentSurvivesUnknownPlugState(t *testing.T) {
+	start := time.Date(2026, 12, 15, 3, 0, 0, 0, waw)
+	rates := hourly(start, 0.95, 1.2, 1.2, 1.2, 0.5)
+	prev := &Schedule{Slots: []ScheduleSlot{{Date: "2026-12-15", Periods: []SchedulePeriod{
+		{Start: start, End: start.Add(time.Hour), Power: 10800, Price: 0.95, Source: sourceAuto, Reason: ReasonNeeded},
+	}}}}
+	in := baseInput(start.Add(20*time.Minute), rates, 75)
+	in.PluggedNow, in.PlugUnknown, in.Prev = false, true, prev
+	s, _ := Plan(in)
+	require.NotNil(t, s)
+	assert.Contains(t, starts(s), 3)
+}
+
+// Tomorrow's prices published: the signature changes, so windows that have
+// not started are re-planned freely.
+func TestPlan_PublicationReplans(t *testing.T) {
+	now := time.Date(2026, 12, 16, 9, 28, 0, 0, waw)
+	today := hourly(time.Date(2026, 12, 16, 0, 0, 0, 0, waw), 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0,
+		1.04, 1.04, 1.1, 1.1, 1.2, 1.3, 1.4, 1.5, 1.5, 1.4, 1.3, 1.2, 1.1, 1.1)
+	in := baseInput(now, today, 50)
+	in.PluggedNow = false
+	before, _ := Plan(in)
+	require.NotNil(t, before)
+
+	tomorrow := hourly(time.Date(2026, 12, 17, 0, 0, 0, 0, waw), 0.95, 0.91, 0.91, 0.93, 0.97, 1.0, 1.1)
+	in.Rates = append(append([]tariff.Rate{}, today...), tomorrow...)
+	in.Prev = before
+	after, _ := Plan(in)
+	require.NotNil(t, after)
+	assert.NotEqual(t, before.Sig, after.Sig)
+	assert.False(t, after.Sticky)
+	assert.Less(t, after.Cost, before.Cost, "night hours are cheaper than the daytime ones planned before")
+}
+
+// A 07:30 departure: the 07:00 hour only counts half.
+func TestPlan_PartialHourAtDeadline(t *testing.T) {
+	now := time.Date(2026, 12, 16, 5, 0, 0, 0, waw)
+	rates := hourly(now, 1.5, 1.5, 0.2) // 05, 06, 07 (07:00 is cheapest)
+	in := baseInput(now, rates, 60)     // 20% of 52 / 0.9 = 11.6 kWh, about 1.07 h
+	in.DepartureM, in.Safe = 30, 70
+	s, mode := Plan(in)
+	require.NotNil(t, s)
+	assert.Equal(t, ModeCharge, mode)
+	assert.Contains(t, starts(s), 7)
+	assert.Len(t, starts(s), 2, "07:00-07:30 gives only 5.4 kWh: one more hour is needed")
+}
+
+func TestPlan_UnknownSoCIsNotAnEmergency(t *testing.T) {
+	now, rates := eveningRates()
+	in := baseInput(now, rates, 0)
+	in.SoCUnknown = true
+	_, mode := Plan(in)
+	assert.NotEqual(t, ModeFloor, mode)
+}
+
+func TestPlan_FloorChargesOnlyToFloorPlus10AtAnyPrice(t *testing.T) {
+	now, rates := eveningRates()
+	s, mode := Plan(baseInput(now, rates, 10))
+	require.NotNil(t, s)
+	assert.Equal(t, ModeFloor, mode)
+	floor := 0
+	for _, p := range s.ActivePeriods() {
+		if p.Reason == ReasonFloor {
+			floor++
+		}
+	}
+	assert.Equal(t, 1, floor, "15 points (8.7 kWh) fit in the first hour; the rest goes to cheap hours")
+}
+
+func TestPlan_ShortfallReported(t *testing.T) {
+	now := time.Date(2026, 12, 16, 5, 0, 0, 0, waw)
+	s, _ := Plan(baseInput(now, hourly(now, 1.0, 1.0), 20)) // needs 34.7 kWh, 2 h give 21.6
+	require.NotNil(t, s)
+	assert.InDelta(t, 13.1, s.ShortfallKWh, 0.05)
+}
+
+// The next planned start is frozen 10 minutes before it: a cheaper hour
+// found at the last minute does not move it.
+func TestPlan_NextStartFrozenJustBeforeIt(t *testing.T) {
+	start := time.Date(2026, 12, 16, 1, 0, 0, 0, waw)
+	rates := hourly(start, 0.95, 1.2, 1.2, 0.50, 1.2)
+	prev := &Schedule{Slots: []ScheduleSlot{{Date: "2026-12-16", Periods: []SchedulePeriod{
+		{Start: start, End: start.Add(time.Hour), Power: 10800, Price: 0.95, Source: sourceAuto, Reason: ReasonNeeded},
+	}}}}
+	in := baseInput(start.Add(-5*time.Minute), rates, 75)
+	in.Safe, in.Prev = 80, prev // 5 points: one hour; 04:00 is now cheaper
+	s, _ := Plan(in)
+	require.NotNil(t, s)
+	assert.Contains(t, starts(s), 1, "01:00 starts in 5 minutes: kept")
+
+	in.Now = start.Add(-30 * time.Minute) // well before: free to move
+	s, _ = Plan(in)
+	require.NotNil(t, s)
+	assert.Equal(t, []int{4}, starts(s))
+}

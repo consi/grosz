@@ -97,7 +97,7 @@ const groups: SettingGroup[] = [
       { key: 'vehicle.renault_password', labelKey: 'settings.renaultPassword', type: 'password' },
       { key: 'vehicle.vin', labelKey: 'settings.vin', type: 'text' },
       { key: 'vehicle.poll_interval', labelKey: 'settings.socPollInterval', type: 'number' },
-      { key: 'vehicle.require_plug_check', labelKey: 'settings.requirePlugCheck', type: 'toggle' },
+      { key: 'vehicle.require_plug_check', labelKey: 'settings.requirePlugCheck', helpKey: 'settings.requirePlugCheckHelp', type: 'toggle' },
     ],
   },
   {
@@ -120,6 +120,7 @@ const groups: SettingGroup[] = [
       { key: 'scheduler.cheap_fill_price', labelKey: 'settings.cheapFillPrice', helpKey: 'settings.cheapFillPriceHelp', type: 'number', min: 0, step: 0.01 },
       { key: 'scheduler.cheap_fill_soc', labelKey: 'settings.cheapFillSoc', helpKey: 'settings.cheapFillSocHelp', type: 'number', min: 50, max: 100, step: 5 },
       { key: 'scheduler.battery_capacity', labelKey: 'settings.batteryCapacity', helpKey: 'settings.batteryCapacityHelp', type: 'number', min: 1, step: 0.1 },
+      { key: 'scheduler.eager_session', labelKey: 'settings.eagerSession', helpKey: 'settings.eagerSessionHelp', type: 'toggle' },
     ],
   },
   {
@@ -363,7 +364,7 @@ function MaintenanceSection({ cpID, maintenanceMode, onMaintenanceModeChange, ch
       <div className="setting-row">
         <span>{t('settings.maintenanceMode')}</span>
         <button
-          className={`btn btn-sm ${maintenanceMode ? 'danger' : 'primary'}`}
+          className={`btn btn-sm ${maintenanceMode ? 'danger' : ''}`}
           disabled={disabled || busy !== null}
           onClick={toggleMaintenanceMode}
         >
@@ -376,14 +377,14 @@ function MaintenanceSection({ cpID, maintenanceMode, onMaintenanceModeChange, ch
       </div>
       <div className="setting-row">
         <span>{t('console.open')}</span>
-        <button className="btn primary btn-sm" aria-haspopup="dialog" onClick={() => setConsoleOpen(true)}>
+        <button className="btn btn-sm" aria-haspopup="dialog" onClick={() => setConsoleOpen(true)}>
           {t('console.openButton')}
         </button>
       </div>
       <div className="setting-row">
         <span>{t('settings.updateFirmware')}</span>
         <button
-          className="btn primary btn-sm"
+          className="btn btn-sm"
           disabled={disabled || busy !== null}
           onClick={() => post('/update-firmware')}
         >
@@ -393,7 +394,7 @@ function MaintenanceSection({ cpID, maintenanceMode, onMaintenanceModeChange, ch
       <div className="setting-row">
         <span>{t('settings.clearCache')}</span>
         <button
-          className="btn primary btn-sm"
+          className="btn btn-sm"
           disabled={disabled || busy !== null}
           onClick={() => post('/clear-cache')}
         >
@@ -403,7 +404,7 @@ function MaintenanceSection({ cpID, maintenanceMode, onMaintenanceModeChange, ch
       <div className="setting-row">
         <span>{t('settings.softReset')}</span>
         <button
-          className={`btn btn-sm ${pendingReset === 'Soft' ? 'danger' : 'primary'}`}
+          className={`btn btn-sm ${pendingReset === 'Soft' ? 'danger' : ''}`}
           disabled={disabled || busy !== null}
           onClick={() => handleReset('Soft')}
         >
@@ -413,7 +414,7 @@ function MaintenanceSection({ cpID, maintenanceMode, onMaintenanceModeChange, ch
       <div className="setting-row">
         <span>{t('settings.hardReset')}</span>
         <button
-          className={`btn btn-sm ${pendingReset === 'Hard' ? 'danger' : 'primary'}`}
+          className={`btn btn-sm ${pendingReset === 'Hard' ? 'danger' : ''}`}
           disabled={disabled || busy !== null}
           onClick={() => handleReset('Hard')}
         >
@@ -535,7 +536,7 @@ function RenaultTfaSection({ refreshKey, autoStart, onAutoStartConsumed }: { ref
                   : t('renault.tfaVerified')}
             </span>
             <button
-              className="btn primary btn-sm"
+              className="btn btn-sm"
               disabled={busy}
               onClick={sendCode}
             >
@@ -558,7 +559,7 @@ function RenaultTfaSection({ refreshKey, autoStart, onAutoStartConsumed }: { ref
                 onChange={(e) => setCode(e.target.value)}
               />
               <button
-                className="btn primary btn-sm"
+                className="btn btn-sm"
                 disabled={phase === 'verifying' || !code.trim()}
                 onClick={verify}
               >

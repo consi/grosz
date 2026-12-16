@@ -3,6 +3,7 @@ package store
 import (
 	"database/sql"
 	"fmt"
+	"sort"
 	"time"
 
 	"github.com/consi/grosz/internal/events"
@@ -161,7 +162,7 @@ func (s *Store) computeDailyIdle(
 // dayEnd. Overlapping sessions are merged before subtraction.
 func (s *Store) nonChargingWindows(dayStart, dayEnd time.Time) ([]TimeWindow, error) {
 	rows, err := s.db.Query(
-		`SELECT start_time, stop_time FROM charging_sessions
+		`SELECT transaction_id, start_time, stop_time FROM charging_sessions
 		 WHERE start_time < ?
 		   AND (stop_time IS NULL OR stop_time > ?)
 		 ORDER BY start_time ASC`,
@@ -173,11 +174,16 @@ func (s *Store) nonChargingWindows(dayStart, dayEnd time.Time) ([]TimeWindow, er
 	}
 	defer func() { _ = rows.Close() }()
 
-	var sessions []TimeWindow
+	type sessWin struct {
+		txn int
+		w   TimeWindow
+	}
+	var found []sessWin
 	for rows.Next() {
+		var txn int
 		var startStr string
 		var stopStr sql.NullString
-		if err := rows.Scan(&startStr, &stopStr); err != nil {
+		if err := rows.Scan(&txn, &startStr, &stopStr); err != nil {
 			return nil, fmt.Errorf("scan session window: %w", err)
 		}
 		start, err := time.Parse(time.RFC3339, startStr)
@@ -201,11 +207,40 @@ func (s *Store) nonChargingWindows(dayStart, dayEnd time.Time) ([]TimeWindow, er
 		if !stop.After(start) {
 			continue
 		}
-		sessions = append(sessions, TimeWindow{Start: start, End: stop})
+		found = append(found, sessWin{txn: txn, w: TimeWindow{Start: start, End: stop}})
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("iterate session windows: %w", err)
 	}
+	_ = rows.Close()
+
+	// A session can stay open (paused) for hours: only the hours in which
+	// it actually delivered energy count as charging. Sessions without
+	// hourly data (older ones) count as a whole.
+	var sessions []TimeWindow
+	for _, f := range found {
+		hours, err := s.SessionHours(f.txn)
+		if err != nil || len(hours) == 0 {
+			sessions = append(sessions, f.w)
+			continue
+		}
+		for _, h := range hours {
+			if h.KWh < 0.05 {
+				continue
+			}
+			w := TimeWindow{Start: h.Hour, End: h.Hour.Add(time.Hour)}
+			if w.Start.Before(f.w.Start) {
+				w.Start = f.w.Start
+			}
+			if w.End.After(f.w.End) {
+				w.End = f.w.End
+			}
+			if w.End.After(w.Start) {
+				sessions = append(sessions, w)
+			}
+		}
+	}
+	sort.Slice(sessions, func(i, j int) bool { return sessions[i].Start.Before(sessions[j].Start) })
 
 	merged := mergeWindows(sessions)
 	return invertWindows(dayStart, dayEnd, merged), nil

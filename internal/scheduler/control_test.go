@@ -32,6 +32,13 @@ type mockCharger struct {
 	profileAttempts int
 	reconnects      int
 	startErr        error
+	tel             Telemetry
+}
+
+func (m *mockCharger) Telemetry(cpID string, connectorID int) Telemetry {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.tel
 }
 
 func (m *mockCharger) ConnectorStatus(cpID string, connectorID int) (string, int, bool) {
@@ -102,7 +109,7 @@ func testStore(t *testing.T) *store.Store {
 	return s
 }
 
-func newTestScheduler(t *testing.T, mock *mockCharger) (*Scheduler, *store.Store) {
+func newTestScheduler(t *testing.T, mock Charger) (*Scheduler, *store.Store) {
 	t.Helper()
 	st := testStore(t)
 	_ = st.Set("zappi.charge_box_id", "CP001")
@@ -128,15 +135,40 @@ func newTestScheduler(t *testing.T, mock *mockCharger) (*Scheduler, *store.Store
 
 // --- Off Mode ---
 
-func TestControlCharging_Off_StopsActiveTransaction(t *testing.T) {
+// Off pauses with a hold; the transaction stays open (a stop parks the
+// Zappi in Finishing until re-plug).
+func TestControlCharging_Off_PausesActiveTransaction(t *testing.T) {
 	mock := &mockCharger{connected: true, status: "Charging", txnID: 42}
 	s, st := newTestScheduler(t, mock)
 	_ = st.Set("charger.mode", "off")
 
 	s.controlCharging()
 
-	assert.Equal(t, 1, mock.stops)
+	assert.Equal(t, 0, mock.stops)
+	assert.Equal(t, 1, mock.profiles, "hold written")
+	assert.False(t, s.installed().allowsAt(timeNow()))
 	assert.Equal(t, 0, mock.starts)
+}
+
+// Off falls back to RemoteStop only when the car still draws power after
+// the grace period (the hold did not take).
+func TestControlCharging_Off_StopsOnlyIfHoldIneffective(t *testing.T) {
+	now := time.Now()
+	withNow(t, now)
+	mock := &mockCharger{connected: true, status: "Charging", txnID: 42}
+	s, st := newTestScheduler(t, mock)
+	_ = st.Set("charger.mode", "off")
+	s.OnModeChanged("schedule", "off")
+	assert.Equal(t, 0, mock.stops)
+
+	withNow(t, now.Add(offStopGrace+time.Second))
+	mock.tel = Telemetry{PowerW: 0, PowerAt: timeNow()} // held: no power
+	s.controlCharging()
+	assert.Equal(t, 0, mock.stops)
+
+	mock.tel = Telemetry{PowerW: 10800, PowerAt: timeNow()} // still drawing
+	s.controlCharging()
+	assert.Equal(t, 1, mock.stops)
 }
 
 func TestControlCharging_Off_DoesNotStartWhenPlugged(t *testing.T) {
@@ -191,7 +223,8 @@ func TestControlCharging_Off_StopsDespiteActiveSchedule(t *testing.T) {
 
 	s.controlCharging()
 
-	assert.Equal(t, 1, mock.stops, "off mode must stop even with active schedule")
+	assert.Equal(t, 0, mock.stops)
+	assert.False(t, s.installed().allowsAt(now), "off holds even with an active schedule")
 	assert.Equal(t, 0, mock.starts)
 }
 
@@ -437,7 +470,8 @@ func TestControlCharging_Schedule_HoldsWhenNothingPlannedAndNotFull(t *testing.T
 	assert.True(t, s.profileInSync(nil))
 }
 
-func TestControlCharging_Schedule_StopsWhenTargetReached(t *testing.T) {
+// Target reached: hold, never RemoteStop (2026-12-12: 41 ignored stops).
+func TestControlCharging_Schedule_HoldsWhenTargetReached(t *testing.T) {
 	mock := &mockCharger{connected: true, status: "Charging", txnID: 42}
 	s, st := newTestScheduler(t, mock)
 	_ = st.Set("charger.mode", "schedule")
@@ -446,7 +480,8 @@ func TestControlCharging_Schedule_StopsWhenTargetReached(t *testing.T) {
 
 	s.controlCharging()
 
-	assert.Equal(t, 1, mock.stops)
+	assert.Equal(t, 0, mock.stops)
+	assert.Equal(t, 1, mock.profiles)
 }
 
 func TestControlCharging_Schedule_WindowTransition(t *testing.T) {
@@ -497,10 +532,10 @@ func TestControlCharging_Schedule_WindowTransition(t *testing.T) {
 	s.controlCharging()
 	assert.Equal(t, 0, mock.stops, "window closed below target: keep open")
 
-	// Target reached: now the session ends.
+	// Target reached: still held, never stopped.
 	_ = st.Set("scheduler.current_soc", "80")
 	s.controlCharging()
-	assert.Equal(t, 1, mock.stops, "target reached: stop")
+	assert.Equal(t, 0, mock.stops, "target reached: hold, transaction stays open")
 }
 
 // --- Schedule Mode: SoC scenarios ---
@@ -567,10 +602,11 @@ func TestControlCharging_ForceToOff(t *testing.T) {
 	assert.Equal(t, 0, mock.starts, "already has transaction in force mode")
 	assert.Equal(t, 0, mock.stops)
 
-	// Switch to off
+	// Switch to off: hold, not stop
 	_ = st.Set("charger.mode", "off")
 	s.controlCharging()
-	assert.Equal(t, 1, mock.stops, "off mode must stop the transaction")
+	assert.Equal(t, 0, mock.stops)
+	assert.False(t, s.installed().allowsAt(timeNow()))
 	assert.Equal(t, 0, mock.starts)
 }
 
@@ -615,12 +651,13 @@ func TestControlCharging_ForceToSchedule_OutsideWindow(t *testing.T) {
 		}},
 	}
 
-	assert.Equal(t, 1, mock.clears, "force with an unknown profile: cleared so it can't deny power")
+	assert.Equal(t, 0, mock.clears, "never Clear")
+	assert.Equal(t, 1, mock.profiles, "force with an unknown profile: window profile so it can't deny power")
 
 	withNow(t, now.Add(profileWriteSpacing+time.Minute)) // respect write spacing
 	s.controlCharging()
 	assert.Equal(t, 0, mock.stops, "future block ahead: pause via profile, don't stop")
-	assert.Equal(t, 1, mock.profiles)
+	assert.Equal(t, 2, mock.profiles)
 }
 
 func TestControlCharging_ForceToSchedule_InsideWindow(t *testing.T) {
@@ -672,16 +709,10 @@ func TestControlCharging_Off_RepeatedCalls_OnlyOnce(t *testing.T) {
 	s, st := newTestScheduler(t, mock)
 	_ = st.Set("charger.mode", "off")
 
-	// First call stops
 	s.controlCharging()
-	assert.Equal(t, 1, mock.stops)
-
-	// Simulate transaction stopped
-	mock.setStatus("Available", 0)
-
-	// Second call should be no-op
 	s.controlCharging()
-	assert.Equal(t, 1, mock.stops, "should not issue redundant stop")
+	assert.Equal(t, 1, mock.profiles, "hold written once")
+	assert.Equal(t, 0, mock.stops)
 }
 
 func TestControlCharging_Schedule_CancelledSlotDoesNotCharge(t *testing.T) {
@@ -732,23 +763,13 @@ func TestControlCharging_PlugCheck_Force_AllowsWhenPlugged(t *testing.T) {
 	_ = st.Set("charger.mode", "force")
 	_ = st.Set("vehicle.require_plug_check", "true")
 	_ = st.Set("vehicle.plug_status", "1")
+	_ = st.Set("vehicle.battery_timestamp", time.Now().UTC().Format(time.RFC3339))
 
 	s.controlCharging()
 
 	assert.Equal(t, 1, mock.starts, "should allow start when Renault reports plugged")
 }
 
-func TestControlCharging_PlugCheck_Force_AllowsWhenUnknown(t *testing.T) {
-	mock := &mockCharger{connected: true, status: "Preparing", txnID: 0}
-	s, st := newTestScheduler(t, mock)
-	_ = st.Set("charger.mode", "force")
-	_ = st.Set("vehicle.require_plug_check", "true")
-	_ = st.Set("vehicle.plug_status", "")
-
-	s.controlCharging()
-
-	assert.Equal(t, 1, mock.starts, "should allow start when plug status unknown (fail-open)")
-}
 
 func TestControlCharging_PlugCheck_Disabled_AllowsWhenUnplugged(t *testing.T) {
 	mock := &mockCharger{connected: true, status: "Preparing", txnID: 0}
@@ -802,6 +823,7 @@ func TestControlCharging_PlugCheck_Schedule_AllowsWhenPlugged(t *testing.T) {
 	_ = st.Set("charger.mode", "schedule")
 	_ = st.Set("vehicle.require_plug_check", "true")
 	_ = st.Set("vehicle.plug_status", "1")
+	_ = st.Set("vehicle.battery_timestamp", now.UTC().Format(time.RFC3339))
 
 	s.current = &Schedule{
 		Slots: []ScheduleSlot{{
@@ -827,60 +849,19 @@ func TestControlCharging_PlugCheck_DoesNotBlockStop(t *testing.T) {
 	_ = st.Set("vehicle.plug_status", "0")
 	_ = st.Set("vehicle.battery_timestamp", time.Now().Add(-1*time.Minute).UTC().Format(time.RFC3339))
 
+	now := time.Now()
+	withNow(t, now)
+	s.controlCharging()
+	withNow(t, now.Add(offStopGrace+time.Second))
+	mock.tel = Telemetry{PowerW: 10800, PowerAt: timeNow()}
 	s.controlCharging()
 
-	assert.Equal(t, 1, mock.stops, "plug check must not block stop operations")
+	assert.Equal(t, 1, mock.stops, "plug check must not block the fallback stop")
 	assert.Equal(t, 0, mock.starts)
 }
 
-// Stale Renault data must not block charging. Reflects the production race:
-// Zappi reports Preparing immediately on plug-in, but Renault polls every 15
-// minutes: between polls, plug_status="0" is leftover from before plug-in.
-func TestControlCharging_PlugCheck_AllowsWhenStale(t *testing.T) {
-	now := time.Now()
-	origTimeNow := timeNow
-	timeNow = func() time.Time { return now }
-	defer func() { timeNow = origTimeNow }()
 
-	mock := &mockCharger{connected: true, status: "Preparing", txnID: 0}
-	s, st := newTestScheduler(t, mock)
-	_ = st.Set("charger.mode", "force")
-	_ = st.Set("vehicle.require_plug_check", "true")
-	_ = st.Set("vehicle.plug_status", "0")
-	_ = st.Set("vehicle.poll_interval", "15")
-	// Older than 2 × 15min = 30min cap.
-	_ = st.Set("vehicle.battery_timestamp", now.Add(-45*time.Minute).UTC().Format(time.RFC3339))
 
-	s.controlCharging()
-
-	assert.Equal(t, 1, mock.starts, "stale Renault data must not block start")
-}
-
-func TestControlCharging_PlugCheck_AllowsWhenTimestampMissing(t *testing.T) {
-	mock := &mockCharger{connected: true, status: "Preparing", txnID: 0}
-	s, st := newTestScheduler(t, mock)
-	_ = st.Set("charger.mode", "force")
-	_ = st.Set("vehicle.require_plug_check", "true")
-	_ = st.Set("vehicle.plug_status", "0")
-	// No battery_timestamp set: empty string parses as error.
-
-	s.controlCharging()
-
-	assert.Equal(t, 1, mock.starts, "missing timestamp must fail open")
-}
-
-func TestControlCharging_PlugCheck_AllowsWhenTimestampUnparseable(t *testing.T) {
-	mock := &mockCharger{connected: true, status: "Preparing", txnID: 0}
-	s, st := newTestScheduler(t, mock)
-	_ = st.Set("charger.mode", "force")
-	_ = st.Set("vehicle.require_plug_check", "true")
-	_ = st.Set("vehicle.plug_status", "0")
-	_ = st.Set("vehicle.battery_timestamp", "not-a-timestamp")
-
-	s.controlCharging()
-
-	assert.Equal(t, 1, mock.starts, "unparseable timestamp must fail open")
-}
 
 // Lower-bound: 30min minimum age cap prevents short poll_intervals (e.g. 5min)
 // from causing flaky blocks. With poll_interval=5, max age is still 30min.
@@ -968,6 +949,11 @@ func TestSendStop_DoesNotEmitChartMarker(t *testing.T) {
 	s, st := newTestScheduler(t, mock)
 	_ = st.Set("charger.mode", "off")
 
+	now := time.Now()
+	withNow(t, now)
+	s.controlCharging()
+	withNow(t, now.Add(offStopGrace+time.Second))
+	mock.tel = Telemetry{PowerW: 10800, PowerAt: timeNow()}
 	s.controlCharging()
 	require.Equal(t, 1, mock.stops, "stop should have been requested")
 
@@ -979,9 +965,9 @@ func TestSendStop_DoesNotEmitChartMarker(t *testing.T) {
 	}
 }
 
-// sendStart still emits a "start" marker (out of scope for this PR: kept as
-// a regression guard so we notice if someone changes it inadvertently).
-func TestSendStart_StillEmitsStartMarker(t *testing.T) {
+// RemoteStart no longer places a "start" marker: a session can open paused,
+// so the OCPP layer marks real charging from the meter (power rising).
+func TestSendStart_NoStartMarker(t *testing.T) {
 	mock := &mockCharger{connected: true, status: "Preparing", txnID: 0}
 	s, st := newTestScheduler(t, mock)
 	_ = st.Set("charger.mode", "force")
@@ -997,7 +983,7 @@ func TestSendStart_StillEmitsStartMarker(t *testing.T) {
 			startCount++
 		}
 	}
-	assert.Equal(t, 1, startCount)
+	assert.Equal(t, 0, startCount)
 }
 
 // --- OnModeChanged ---
@@ -1046,7 +1032,8 @@ func TestOnModeChanged_AnyToOff_StopsTxn(t *testing.T) {
 
 	s.OnModeChanged("force", "off")
 
-	assert.Equal(t, 1, mock.stops, "Off mode must stop the active transaction")
+	assert.Equal(t, 0, mock.stops, "Off holds; it does not stop")
+	assert.Equal(t, 1, mock.profiles)
 	assert.Equal(t, 0, mock.starts)
 }
 
@@ -1205,7 +1192,7 @@ func TestControl_GapKeepsChargingWhenProfileCannotBeWritten(t *testing.T) {
 	assert.Equal(t, 0, fc.stops)
 }
 
-func TestControl_StopsWhenNothingMorePlanned(t *testing.T) {
+func TestControl_HoldsWhenNothingMorePlanned(t *testing.T) {
 	now := time.Now()
 	withNow(t, now)
 	mock := &mockCharger{connected: true, status: "Charging", txnID: 7}
@@ -1218,10 +1205,13 @@ func TestControl_StopsWhenNothingMorePlanned(t *testing.T) {
 	_ = st.Set("scheduler.current_soc", "80")
 	s.controlCharging()
 
-	assert.Equal(t, 1, mock.stops)
+	assert.Equal(t, 0, mock.stops)
+	assert.False(t, s.installed().allowsAt(now))
 }
 
-func TestBuildPlanProfile_ZeroGapsAndLeadingZero(t *testing.T) {
+// A plan with gaps never becomes a multi-period profile: hold until the
+// first start (the cloud refuses a 0 W period before a charge period).
+func TestBuildPlanProfile_GapsBecomeHoldUntilNextStart(t *testing.T) {
 	now := time.Date(2026, 11, 16, 20, 30, 0, 0, time.UTC)
 	withNow(t, now)
 	sched := &Schedule{Slots: []ScheduleSlot{{Periods: []SchedulePeriod{
@@ -1229,14 +1219,12 @@ func TestBuildPlanProfile_ZeroGapsAndLeadingZero(t *testing.T) {
 		{Start: now.Add(90 * time.Minute), End: now.Add(150 * time.Minute), Power: 10800},
 		{Start: now.Add(270 * time.Minute), End: now.Add(330 * time.Minute), Power: 10800},
 	}}}}
-	p := BuildPlanProfile(sched)
+	p := BuildPlanProfile(sched, 10800)
 	require.NotNil(t, p)
 	assert.Equal(t, now.Truncate(time.Hour), p.ChargingSchedule.StartSchedule.Time)
-	var got [][2]float64
-	for _, cp := range p.ChargingSchedule.ChargingSchedulePeriod {
-		got = append(got, [2]float64{float64(cp.StartPeriod), cp.Limit})
-	}
-	assert.Equal(t, [][2]float64{{0, 0}, {3600, 10800}, {3 * 3600, 0}, {5 * 3600, 10800}, {6 * 3600, 0}}, got)
+	require.Len(t, p.ChargingSchedule.ChargingSchedulePeriod, 1)
+	assert.Equal(t, 0.0, p.ChargingSchedule.ChargingSchedulePeriod[0].Limit)
+	assert.Equal(t, now.Add(30*time.Minute), p.ValidTo.Time)
 }
 
 // --- Fix 3: RequestModeChange debounce ---
@@ -1323,7 +1311,8 @@ func TestRequestModeChange_AppliesLastMode(t *testing.T) {
 	s.applyPendingMode()
 
 	assert.Equal(t, "off", st.GetDefault("charger.mode", ""))
-	assert.Equal(t, 1, mock.stops, "off mode applied must send RemoteStopTransaction for the active txn")
+	assert.Equal(t, 0, mock.stops, "off mode holds the active txn")
+	assert.False(t, s.installed().allowsAt(now))
 }
 
 // Manual windows win over a running session (reverses the old "window edits
@@ -1368,4 +1357,58 @@ func TestRemovingLastForceClearsFutureScheduleWithoutRates(t *testing.T) {
 	s.recompute()
 	assert.Nil(t, s.current, "deleting the last override must remove its stale schedule even without rates")
 	assert.Zero(t, mock.stops)
+}
+
+// No car data at all (unknown, missing or unparseable): no start.
+func TestControlCharging_PlugCheck_BlocksWithoutCarData(t *testing.T) {
+	for _, ts := range []string{"", "not-a-timestamp"} {
+		mock := &mockCharger{connected: true, status: "Preparing", txnID: 0}
+		s, st := newTestScheduler(t, mock)
+		_ = st.Set("charger.mode", "force")
+		_ = st.Set("vehicle.require_plug_check", "true")
+		_ = st.Set("vehicle.plug_status", "")
+		_ = st.Set("vehicle.battery_timestamp", ts)
+		s.controlCharging()
+		assert.Equal(t, 0, mock.starts, "timestamp %q", ts)
+	}
+}
+
+// Someone else's car on our charger while ours is away: our car's last
+// reading is from before this plug-in, so the start waits for a reading the
+// car takes after the plug-in, which never says "plugged" for a stranger.
+// A fresh reading from our car (plugged, after the plug-in) allows it.
+func TestControlCharging_PlugCheck_StrangerCarNeverStarts(t *testing.T) {
+	now := time.Now().Truncate(time.Second)
+	withNow(t, now)
+	mock := &mockCharger{connected: true, status: "Preparing", txnID: 0}
+	s, st := newTestScheduler(t, mock)
+	polls := 0
+	s.SetPlugConfirmPoller(func() { polls++ })
+	_ = st.Set("charger.mode", "force")
+	_ = st.Set("vehicle.require_plug_check", "true")
+	require.NoError(t, st.RecordPlugTransition(now.Add(-time.Minute), true))
+
+	// Our car's last reading: 3 h old, said plugged (earlier session at home).
+	_ = st.Set("vehicle.plug_status", "1")
+	_ = st.Set("vehicle.battery_timestamp", now.Add(-3*time.Hour).UTC().Format(time.RFC3339))
+	s.controlCharging()
+	assert.Equal(t, 0, mock.starts, "an old 'plugged' reading is not a confirmation")
+	assert.Equal(t, "unconfirmed", s.ProfileStatus().WaitingForCar)
+	assert.Equal(t, 1, polls, "asks for a fresh reading")
+	s.controlCharging()
+	assert.Equal(t, 1, polls, "rate limited")
+
+	// Fresh reading: our car is somewhere else (unplugged).
+	_ = st.Set("vehicle.plug_status", "0")
+	_ = st.Set("vehicle.battery_timestamp", now.UTC().Format(time.RFC3339))
+	withNow(t, now.Add(3*time.Minute))
+	s.controlCharging()
+	assert.Equal(t, 0, mock.starts)
+	assert.Equal(t, "unplugged", s.ProfileStatus().WaitingForCar)
+
+	// Our car confirms after this plug-in: start.
+	_ = st.Set("vehicle.plug_status", "1")
+	s.controlCharging()
+	assert.Equal(t, 1, mock.starts)
+	assert.Equal(t, "", s.ProfileStatus().WaitingForCar)
 }

@@ -243,12 +243,14 @@ func (s *Server) finalizeSessionOnStop(cpID string, connID int, stopTime time.Ti
 	if stopTime.Before(active.StartTime) {
 		stopTime = active.StartTime
 	}
-	cost := s.store.CalculateSessionCost(active.StartTime, stopTime, energy)
+	cost := s.sessionCost(cs.TransactionID)(active.StartTime, stopTime, energy)
 	if err := s.store.StopSession(cs.TransactionID, stopTime, meterStopKWh, energy, cost); err != nil {
 		s.log.Warn("finalize on stop: stop session", "txn", cs.TransactionID, "err", err)
 		return
 	}
-	_ = s.store.InsertChartMarker("stop", stopTime)
+	if s.stopMarkerDue(cs.TransactionID) {
+		_ = s.store.InsertChartMarker("stop", stopTime)
+	}
 	s.log.Info("finalized session on stop status",
 		"txn", cs.TransactionID, "energy", energy, "cost", cost, "stopTime", stopTime,
 	)
@@ -312,10 +314,104 @@ func (s *Server) OnMeterValues(chargePointId string, request *core.MeterValuesRe
 	if cp != nil {
 		conn := cp.GetConnector(request.ConnectorId)
 		conn.UpdateMeterValues(request.MeterValue)
+		snap := conn.Snapshot()
+		txn := snap.TransactionID
+		if request.TransactionId != nil && *request.TransactionId > 0 {
+			txn = *request.TransactionId
+		}
+		if txn > 0 {
+			s.trackSessionEnergy(txn, snap, sampleTime(request.MeterValue))
+		}
 	}
 
 	s.fireStatusHook()
 	return core.NewMeterValuesConfirmation(), nil
+}
+
+// sampleTime is the latest sample timestamp in a MeterValues batch.
+func sampleTime(mvs []types.MeterValue) time.Time {
+	var t time.Time
+	for _, mv := range mvs {
+		if mv.Timestamp != nil && mv.Timestamp.After(t) {
+			t = mv.Timestamp.Time
+		}
+	}
+	if t.IsZero() {
+		return timeNow()
+	}
+	return t
+}
+
+// Power thresholds for charging edges (W).
+const (
+	chargingOnW  = 500
+	chargingOffW = 200
+)
+
+// trackSessionEnergy books the transaction's energy register into hourly
+// buckets and places chart markers on real charging edges.
+func (s *Server) trackSessionEnergy(txn int, snap ConnectorSnapshot, at time.Time) {
+	if s.store != nil {
+		reg, ok := snap.Measurements["Energy.Active.Import.Register"]
+		if !ok {
+			reg, ok = snap.Measurements["Energy.Active.Import.Register.N"]
+		}
+		if ok {
+			kwh := reg.Value
+			if reg.Unit == "Wh" || reg.Unit == "" {
+				kwh /= 1000
+			}
+			if _, err := s.store.RecordSessionEnergy(txn, kwh, at); err != nil {
+				s.log.Warn("record session energy", "txn", txn, "err", err)
+			}
+		}
+	}
+	p, ok := snap.Measurements["Power.Active.Import"]
+	if !ok {
+		return
+	}
+	s.edgeMu.Lock()
+	if s.txnCharging == nil {
+		s.txnCharging, s.txnMetered = map[int]bool{}, map[int]bool{}
+	}
+	s.txnMetered[txn] = true
+	was := s.txnCharging[txn]
+	var marker string
+	switch {
+	case !was && p.Value >= chargingOnW:
+		s.txnCharging[txn] = true
+		marker = "start"
+	case was && p.Value < chargingOffW:
+		s.txnCharging[txn] = false
+		marker = "stop"
+	}
+	s.edgeMu.Unlock()
+	if marker != "" && s.store != nil {
+		_ = s.store.InsertChartMarker(marker, at)
+	}
+}
+
+// stopMarkerDue reports whether a session end still needs a "stop" marker:
+// yes if it was charging by the meter, or if no power was ever metered for
+// it (charger without power measurand). Forgets the transaction.
+func (s *Server) stopMarkerDue(txn int) bool {
+	s.edgeMu.Lock()
+	defer s.edgeMu.Unlock()
+	charging, metered := s.txnCharging[txn], s.txnMetered[txn]
+	delete(s.txnCharging, txn)
+	delete(s.txnMetered, txn)
+	return charging || !metered
+}
+
+// sessionCost prices a session by the hours it actually charged, falling
+// back to spreading its energy over start..stop when no hourly data exists.
+func (s *Server) sessionCost(txn int) func(start, stop time.Time, energy float64) float64 {
+	return func(start, stop time.Time, energy float64) float64 {
+		if c, ok := s.store.SessionHourlyCost(txn, energy); ok {
+			return c
+		}
+		return s.store.CalculateSessionCost(start, stop, energy)
+	}
 }
 
 // OnAuthorize handles authorization requests. Always accepts (Zappi uses virtual tags).
@@ -450,8 +546,8 @@ func (s *Server) OnStopTransaction(chargePointId string, request *core.StopTrans
 		// belong to this transaction, so it always wins, including over a
 		// provisional finalize done earlier on SuspendedEV.
 		wasActive, energy, _, stopErr := s.store.CompleteSessionFromStop(
-			request.TransactionId, stopTime, meterStopKWh, s.store.CalculateSessionCost)
-		if stopErr == nil && wasActive {
+			request.TransactionId, stopTime, meterStopKWh, s.sessionCost(request.TransactionId))
+		if stopErr == nil && wasActive && s.stopMarkerDue(request.TransactionId) {
 			_ = s.store.InsertChartMarker("stop", stopTime)
 		}
 		if stopErr == nil && !wasActive {

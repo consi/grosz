@@ -212,6 +212,18 @@ func (s *Store) migrate() error {
 			timestamp TEXT NOT NULL PRIMARY KEY,
 			plugged   INTEGER NOT NULL
 		)`,
+
+		// Energy actually delivered per transaction and hour, from MeterValues
+		// register deltas. Sessions stay open from plug-in to unplug (paused
+		// by the charger profile), so start/stop no longer say when energy
+		// flowed: cost, idle energy and missed-period checks read this.
+		`CREATE TABLE IF NOT EXISTS session_energy (
+			transaction_id INTEGER NOT NULL,
+			hour_start     TEXT NOT NULL,
+			kwh            REAL NOT NULL,
+			PRIMARY KEY (transaction_id, hour_start)
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_session_energy_hour ON session_energy(hour_start)`,
 	}
 
 	for _, m := range migrations {

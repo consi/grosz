@@ -37,14 +37,29 @@ func TestBuildForcePeriods_NoRatesYieldsZeroPrice(t *testing.T) {
 	assert.InDelta(t, 0, got[0].Price, 0.001)
 }
 
-func TestTotalForceEnergy(t *testing.T) {
+func TestForceEnergyBetween(t *testing.T) {
 	now := time.Now().Truncate(time.Hour)
 	periods := []SchedulePeriod{
 		{Start: now, End: now.Add(time.Hour), Power: 11000},
 		{Start: now.Add(2 * time.Hour), End: now.Add(150 * time.Minute), Power: 11000},
 	}
-	got := totalForceEnergy(periods)
-	assert.InDelta(t, 11+5.5, got, 0.001)
+	assert.InDelta(t, 11+5.5, forceEnergyBetween(periods, now, now.Add(24*time.Hour)), 0.001)
+	assert.InDelta(t, 5.5+5.5, forceEnergyBetween(periods, now.Add(30*time.Minute), now.Add(24*time.Hour)), 0.001,
+		"the elapsed part is already in the SoC")
+	assert.InDelta(t, 11, forceEnergyBetween(periods, now, now.Add(2*time.Hour)), 0.001,
+		"a window after the deadline does not count")
+}
+
+// Spring forward in Warsaw (2027-03-28): 07:00 departure the next day is 23 h
+// later, not 24 h (which would be 08:00 CEST, after the car has left).
+func TestNextDeadlineAfter_DST(t *testing.T) {
+	loc, err := time.LoadLocation("Europe/Warsaw")
+	require.NoError(t, err)
+	got := nextDeadlineAfter(time.Date(2027, 3, 27, 8, 0, 0, 0, loc), 7, 0, loc)
+	assert.Equal(t, time.Date(2027, 3, 28, 7, 0, 0, 0, loc), got)
+	assert.Equal(t, 7, got.Hour())
+	got = nextDeadlineAfter(time.Date(2026, 10, 24, 8, 0, 0, 0, loc), 7, 0, loc)
+	assert.Equal(t, 7, got.Hour(), "fall back")
 }
 
 func TestNextDeadlineAfter(t *testing.T) {

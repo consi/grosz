@@ -22,6 +22,9 @@ const (
 	ActionUpdateSoC           Action = "updateSoC"
 	ActionCreateOverride      Action = "createOverride"
 	ActionDeleteOverride      Action = "deleteOverride"
+	ActionProfileMigrate      Action = "profileMigrate"
+	ActionVerifyEffect        Action = "verifyEffect"
+	ActionRatesChanged        Action = "ratesChanged"
 )
 
 // meter

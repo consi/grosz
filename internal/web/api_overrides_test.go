@@ -143,20 +143,19 @@ func TestAPI_UpdateOverride(t *testing.T) {
 	assert.Equal(t, now.Add(3*time.Hour), loaded[0].End)
 }
 
-func TestAPI_CancellationProtectsActiveTransaction(t *testing.T) {
+// Sessions stay open (paused by the charger profile) from plug-in to unplug,
+// so an open transaction must not lock the schedule: cancelling only
+// changes the profile, it never strands the car.
+func TestAPI_CancellationAllowedDuringOpenTransaction(t *testing.T) {
 	web, cp, srv := newAPITestServer(t)
 	require.NoError(t, web.store.Set("zappi.charge_box_id", "CP_API"))
 	_, err := cp.SendStartTransaction(1, "grosz", 0)
 	require.NoError(t, err)
 	web.scheduler = scheduler.New(&scheduler.ServerCharger{S: srv}, noopTariff{}, web.store, web.log)
 	defer web.scheduler.Stop()
-	for _, handler := range []http.HandlerFunc{web.handleDeleteSchedule, web.handleCancelSlot} {
-		req := httptest.NewRequest(http.MethodDelete, "/api/schedule/2026-10-15", nil)
-		req.SetPathValue("date", "2026-10-15")
-		w := httptest.NewRecorder()
-		handler(w, req)
-		assert.Equal(t, http.StatusConflict, w.Code, w.Body.String())
-	}
+	w := httptest.NewRecorder()
+	web.handleDeleteSchedule(w, httptest.NewRequest(http.MethodDelete, "/api/schedule", nil))
+	assert.Equal(t, http.StatusOK, w.Code, w.Body.String())
 }
 
 func TestAPI_CancelEverythingClearsStateAndPausesAutomaticScheduling(t *testing.T) {

@@ -1,7 +1,7 @@
 import type { Translations } from './index';
 
 const uk: Translations = {
-  'charger.statePausedGap': 'Пауза (запланована перерва)',
+  'charger.statePausedGap': 'Пауза (очікує розклад)',
   'charger.mode': 'Режим заряджання',
   'price.percentileLower': 'Перцентиль зеленої межі',
   'price.percentileUpper': 'Перцентиль червоної межі',
@@ -13,7 +13,6 @@ const uk: Translations = {
   'schedule.automatic': 'Автоматично',
   'schedule.more': 'Інші дії',
   'schedule.automaticSkipped': 'Автоматичне заряджання пропущено: {reason}',
-  'schedule.deferred': 'Поточна сесія заряджання захищена. Зміни вікон застосуються після її завершення.',
   'schedule.debounce': 'Зміни вікон застосовуються через 5 секунд.',
   'schedule.maxPower': 'Заряджання йде з налаштованою максимальною потужністю.',
   'price.scheduleVisible': 'Запланувати заряджання на видимий період',
@@ -63,8 +62,8 @@ const uk: Translations = {
   'passkey.failed': '\u0420\u0435\u0454\u0441\u0442\u0440\u0430\u0446\u0456\u044f \u043d\u0435 \u0432\u0434\u0430\u043b\u0430\u0441\u044f',
 
   // Charger Status
-  'charger.heading': '\u0421\u0442\u0430\u0442\u0443\u0441 \u0437\u0430\u0440\u044f\u0434\u043a\u0438',
-  'charger.modeOff': '\u0412\u0438\u043c\u043a\u043d\u0443\u0442\u0438',
+  'charger.heading': 'Зарядна станція',
+  'charger.modeOff': 'Пауза',
   'charger.modeSchedule': '\u0420\u043e\u0437\u043a\u043b\u0430\u0434',
   'charger.modeForce': '\u0417\u0430\u0440\u0430\u0437',
   'charger.noChargers': "\u041d\u0435\u043c\u0430\u0454 \u043f\u0456\u0434\u043a\u043b\u044e\u0447\u0435\u043d\u0438\u0445 \u0437\u0430\u0440\u044f\u0434\u043d\u0438\u0445 \u0441\u0442\u0430\u043d\u0446\u0456\u0439",
@@ -103,12 +102,12 @@ const uk: Translations = {
   'price.removeBlock': 'Прибрати блокування {range}',
 
   // Grid Status
-  'grid.heading': '\u0421\u0442\u0430\u0442\u0443\u0441 \u043c\u0435\u0440\u0435\u0436\u0456',
+  'grid.heading': 'Мережа',
   'grid.noData': '\u041d\u0435\u043c\u0430\u0454 \u0434\u0430\u043d\u0438\u0445 \u043b\u0456\u0447\u0438\u043b\u044c\u043d\u0438\u043a\u0430',
   'grid.phase': '\u0424\u0430\u0437\u0430 {n}',
 
   // Car Status
-  'car.heading': '\u0421\u0442\u0430\u0442\u0443\u0441 \u0430\u0432\u0442\u043e',
+  'car.heading': 'Авто',
   'car.noData': '\u041d\u0435\u043c\u0430\u0454 \u0434\u0430\u043d\u0438\u0445 \u0430\u0432\u0442\u043e',
   'car.vehicle': '\u0410\u0432\u0442\u043e',
   'car.range': '\u0417\u0430\u043f\u0430\u0441 \u0445\u043e\u0434\u0443',
@@ -136,7 +135,6 @@ const uk: Translations = {
   'car.chargeLimitSaved': '\u0417\u0431\u0435\u0440\u0435\u0436\u0435\u043d\u043e',
   'car.chargeLimitError': '\u041d\u0435 \u0432\u0434\u0430\u043b\u043e\u0441\u044f \u043e\u043d\u043e\u0432\u0438\u0442\u0438 \u043b\u0456\u043c\u0456\u0442',
   'camera.label': 'Пряме зображення авто з камери',
-  'camera.live': 'Наживо',
   'camera.connecting': 'Підключення до камери…',
   'camera.unavailable': 'Камера недоступна',
   'camera.unsupported': 'Цей браузер не може відтворити потік з камери',
@@ -171,11 +169,6 @@ const uk: Translations = {
   'schedule.chargeNow': 'Заряджати зараз {hours} год',
   'schedule.skipTonight': 'Пропустити цю ніч',
   'schedule.skipTonightHint': 'Блокує заряджання до {time}',
-  'schedule.profile.inSync': 'Профіль зарядної станції: синхронізовано',
-  'schedule.profile.pending': 'Профіль зарядної станції: очікує',
-  'schedule.profile.limited': 'Профіль зарядної станції: очікує (ліміт записів)',
-  'schedule.profile.writes': 'Записи профілю за останню годину: {writes}/{budget}',
-  'schedule.profile.paused': 'Сесію призупинено до наступного блоку',
   'schedule.start': 'Початок',
   'schedule.end': 'Кінець',
   'schedule.save': 'Зберегти',
@@ -256,7 +249,7 @@ const uk: Translations = {
   'console.open': 'Консоль OCPP',
   'console.openButton': 'Відкрити',
   'console.title': 'Консоль OCPP',
-  'console.warning': 'Команди надходять на справжню зарядну станцію. Reset, ChangeAvailability, SetChargingProfile та подібні запити впливають на заряджання, а Zappi приймає лише 24 записи профілю на годину.',
+  'console.warning': 'Команди надходять на справжню зарядну станцію. Reset, ChangeAvailability, SetChargingProfile та подібні запити впливають на заряджання. Хмара myenergi відхиляє профілі з паузою перед періодом заряджання, а Zappi приймає щонайбільше 24 записи профілю на годину.',
   'console.filter': 'Фільтрувати повідомлення',
   'console.filterPlaceholder': 'Фільтр за дією або вмістом',
   'console.hideAction': 'Сховати {action}',
@@ -399,6 +392,23 @@ const uk: Translations = {
   'renault.tfaSuccess': 'Перевірено. Опитування MyRenault відновлено.',
   'renault.reauthBanner': 'MyRenault потребує повторної перевірки',
   'renault.reauthFix': 'Перевірити',
+  'apply.applied': 'Зарядну станцію оновлено {time}',
+  'apply.sending': 'Надсилання на зарядну станцію…',
+  'apply.refused': 'Зарядна станція відхилила зміну, повторна спроба о {time}',
+  'apply.timeout': 'Зарядна станція не відповідає, повторна спроба о {time}',
+  'apply.rateLimited': 'Досягнуто ліміту змін, буде застосовано о {time}',
+  'apply.attention': 'Зарядна станція не виконує розклад. Якщо так і залишиться, перепідключіть кабель.',
+  'apply.chargingUntil': 'Заряджання дозволено до {time}',
+  'apply.chargingNow': 'Заряджання дозволено',
+  'apply.pausedUntil': 'Призупинено до {time}',
+  'apply.paused': 'Призупинено',
+  'apply.writes': 'Зміни на зарядній станції за останню годину: {writes}/{budget}',
+  'mode.error': 'Не вдалося змінити режим: {error}',
+  'settings.eagerSession': 'Відкривати сесію при підключенні',
+  'settings.eagerSessionHelp': 'Одразу після підключення авто починає призупинену сесію заряджання. Зарядна станція сама почне в запланований час, навіть якщо grosz або інтернет недоступні.',
+  'apply.waitingCar': 'Очікую, поки авто підтвердить підключення',
+  'apply.carUnplugged': 'Авто повідомляє, що не підключене: не запускаю',
+  'settings.requirePlugCheckHelp': 'Заряджання починається лише тоді, коли саме авто після цього підключення повідомить, що підключене. Інше авто на зарядній станції ніколи не отримає запуску.',
 };
 
 export default uk;

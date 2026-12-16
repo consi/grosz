@@ -138,35 +138,20 @@ func (s *Server) handleSetSchedule(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, map[string]any{"ok": true, "schedule": s.scheduler.Schedule()})
 }
 
-// Schedule editing must never interrupt a transaction that requires replugging to resume.
-func (s *Server) rejectActiveScheduleCancellation(w http.ResponseWriter) bool {
-	if s.scheduler != nil && s.scheduler.HasActiveTransaction() {
-		writeJSONStatus(w, http.StatusConflict, map[string]any{"error": "Current charging session is protected; wait for it to end before cancelling the schedule"})
-		return true
-	}
-	return false
-}
-
 func (s *Server) handleDeleteSchedule(w http.ResponseWriter, r *http.Request) {
-	if s.rejectActiveScheduleCancellation(w) {
-		return
-	}
 	if err := s.store.ResetSchedule(); err != nil {
 		s.internalError(w, "failed to clear schedule", err)
 		return
 	}
 	if s.scheduler != nil {
 		s.scheduler.ClearSchedule()
-		s.scheduler.Notify()
+		s.scheduler.NotifyUser()
 	}
 	s.BroadcastStatus()
 	writeJSON(w, map[string]any{"ok": true})
 }
 
 func (s *Server) handleCancelSlot(w http.ResponseWriter, r *http.Request) {
-	if s.rejectActiveScheduleCancellation(w) {
-		return
-	}
 	date := r.PathValue("date")
 	if date == "" {
 		http.Error(w, "date required", http.StatusBadRequest)
@@ -307,7 +292,7 @@ func (s *Server) handleCreateOverride(w http.ResponseWriter, r *http.Request) {
 	)
 
 	if s.scheduler != nil {
-		s.scheduler.Notify()
+		s.scheduler.NotifyUser()
 	}
 	s.BroadcastStatus()
 	writeJSON(w, map[string]any{"ok": true, "override": o, "schedule": s.schedulerSchedule()})
@@ -339,7 +324,7 @@ func (s *Server) handleDeleteOverride(w http.ResponseWriter, r *http.Request) {
 	)
 
 	if s.scheduler != nil {
-		s.scheduler.Notify()
+		s.scheduler.NotifyUser()
 	}
 	s.BroadcastStatus()
 	writeJSON(w, map[string]any{"ok": true, "schedule": s.schedulerSchedule()})
@@ -357,47 +342,6 @@ func writeJSONStatus(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(v)
-}
-
-func (s *Server) handleChargerStart(w http.ResponseWriter, r *http.Request) {
-	cpID := r.PathValue("id")
-	idTag := s.store.GetDefault("zappi.id_tag", "grosz")
-	if err := s.ocpp.RemoteStartTransaction(cpID, idTag, 1); err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-	s.web.Info(events.ActionManualChargeStarted,
-		map[string]any{"cpID": cpID, "idTag": idTag},
-		map[string]any{"ok": true},
-	)
-	writeJSON(w, map[string]any{"ok": true})
-}
-
-func (s *Server) handleChargerStop(w http.ResponseWriter, r *http.Request) {
-	cpID := r.PathValue("id")
-
-	cp := s.ocpp.ChargePoint(cpID)
-	if cp == nil {
-		http.Error(w, "charge point not found", http.StatusNotFound)
-		return
-	}
-
-	snap := cp.Snapshot()
-	for _, c := range snap.Connectors {
-		if c.TransactionID > 0 {
-			if err := s.ocpp.RemoteStopTransaction(cpID, c.TransactionID); err != nil {
-				http.Error(w, err.Error(), http.StatusInternalServerError)
-				return
-			}
-			s.web.Info(events.ActionManualChargeStopped,
-				map[string]any{"cpID": cpID, "txnID": c.TransactionID},
-				map[string]any{"ok": true},
-			)
-			writeJSON(w, map[string]any{"ok": true})
-			return
-		}
-	}
-	http.Error(w, "no active transaction", http.StatusBadRequest)
 }
 
 // firmwarePlaceholderURL is the URL we send in UpdateFirmware. Zappi ignores
@@ -502,7 +446,7 @@ func (s *Server) handleSetChargerMode(w http.ResponseWriter, r *http.Request) {
 		Mode string `json:"mode"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		writeJSONStatus(w, http.StatusBadRequest, map[string]any{"error": "invalid request body"})
 		return
 	}
 
@@ -510,16 +454,16 @@ func (s *Server) handleSetChargerMode(w http.ResponseWriter, r *http.Request) {
 	case "off", "schedule", "force":
 		// valid
 	default:
-		http.Error(w, "invalid mode: must be off, schedule, or force", http.StatusBadRequest)
+		writeJSONStatus(w, http.StatusBadRequest, map[string]any{"error": "invalid mode: must be off, schedule, or force"})
 		return
 	}
 
-	// Mode changes are debounced 5s server-side so a rapid misclick
+	// Mode changes are debounced 3s server-side so a rapid misclick
 	// (Schedule → Off → Schedule) coalesces into one transition. The
 	// scheduler owns the store.Set + ClearSchedule + OnModeChanged sequence
 	// fired at the end of the debounce window.
 	if s.scheduler == nil {
-		http.Error(w, "scheduler not enabled", http.StatusServiceUnavailable)
+		writeJSONStatus(w, http.StatusServiceUnavailable, map[string]any{"error": "scheduler not enabled"})
 		return
 	}
 	currentMode := s.store.GetDefault("charger.mode", "schedule")

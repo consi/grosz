@@ -45,7 +45,6 @@ export function ChargerStatus({ chargePoints, schedule, charging }: Props) {
           return (
             <div key={cp.id} className="charger">
               <div className="charger-id">
-                <span className={`dot ${cp.connected ? 'online' : 'offline'}`} aria-hidden="true" />
                 <strong>{cp.id}</strong>
                 {cp.vendor && <span className="muted">{cp.vendor} {cp.model}</span>}
               </div>

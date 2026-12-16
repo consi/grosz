@@ -117,8 +117,6 @@ func New(ocppSrv *ocpp.Server, st *store.Store, tp tariff.Provider, sched *sched
 	mux.HandleFunc("POST /api/schedule/overrides", s.requireAuth(s.handleCreateOverride))
 	mux.HandleFunc("PUT /api/schedule/overrides/{id}", s.requireAuth(s.handleCreateOverride))
 	mux.HandleFunc("DELETE /api/schedule/overrides/{id}", s.requireAuth(s.handleDeleteOverride))
-	mux.HandleFunc("POST /api/charger/{id}/start", s.requireAuth(s.handleChargerStart))
-	mux.HandleFunc("POST /api/charger/{id}/stop", s.requireAuth(s.handleChargerStop))
 	mux.HandleFunc("POST /api/charger/{id}/reset", s.requireAuth(s.handleChargerReset))
 	mux.HandleFunc("POST /api/charger/{id}/clear-cache", s.requireAuth(s.handleChargerClearCache))
 	mux.HandleFunc("POST /api/charger/{id}/update-firmware", s.requireAuth(s.handleChargerUpdateFirmware))
@@ -259,6 +257,9 @@ func (s *Server) buildStatus() any {
 		Mileage               float64                  `json:"mileage"`
 		RenaultTfaRequired    bool                     `json:"renaultTfaRequired"`
 		CameraEnabled         bool                     `json:"cameraEnabled"`
+		// Control: what grosz wants from the charger, what it believes the
+		// charger holds, and how the last profile write went.
+		Control *scheduler.ProfileStatus `json:"control,omitempty"`
 	}
 
 	result := make([]cpInfo, 0)
@@ -298,6 +299,7 @@ func (s *Server) buildStatus() any {
 	}
 
 	var sched *scheduler.Schedule
+	var control *scheduler.ProfileStatus
 	var skipReason, skipReasonKey string
 	var skipReasonParams map[string]string
 	var planMode string
@@ -324,6 +326,8 @@ func (s *Server) buildStatus() any {
 
 	var pendingMode, pendingModeApplyAt string
 	if s.scheduler != nil {
+		ps := s.scheduler.ProfileStatus()
+		control = &ps
 		if pm, applyAt := s.scheduler.PendingModeChange(); pm != "" {
 			pendingMode = pm
 			pendingModeApplyAt = applyAt.Format(time.RFC3339)
@@ -335,6 +339,7 @@ func (s *Server) buildStatus() any {
 		Schedule:              sched,
 		Overrides:             overrides,
 		Charging:              scheduler.IsChargeTime(sched),
+		Control:               control,
 		Mode:                  s.store.GetDefault("charger.mode", "schedule"),
 		PendingMode:           pendingMode,
 		PendingModeApplyAt:    pendingModeApplyAt,

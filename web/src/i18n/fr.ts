@@ -1,7 +1,7 @@
 import type { Translations } from './index';
 
 const fr: Translations = {
-  'charger.statePausedGap': 'En pause (intervalle prévu)',
+  'charger.statePausedGap': 'En pause (attend le planning)',
   'charger.mode': 'Mode de charge',
   'price.percentileLower': 'Percentile de la limite verte',
   'price.percentileUpper': 'Percentile de la limite rouge',
@@ -13,7 +13,6 @@ const fr: Translations = {
   'schedule.automatic': 'Automatique',
   'schedule.more': 'Plus d\'actions',
   'schedule.automaticSkipped': 'Charge automatique ignorée : {reason}',
-  'schedule.deferred': 'La session de charge en cours est protégée. Les modifications de créneaux s\'appliqueront à sa fin.',
   'schedule.debounce': 'Les modifications de créneaux sont appliquées après 5 secondes.',
   'schedule.maxPower': 'La charge utilise la puissance maximale configurée.',
   'price.scheduleVisible': 'Planifier la charge sur la période affichée',
@@ -63,8 +62,8 @@ const fr: Translations = {
   'passkey.failed': "\u00c9chec de l'enregistrement",
 
   // Charger Status
-  'charger.heading': '\u00c9tat du chargeur',
-  'charger.modeOff': 'Arr\u00eat',
+  'charger.heading': 'Borne',
+  'charger.modeOff': 'Pause',
   'charger.modeSchedule': 'Planifi\u00e9',
   'charger.modeForce': 'Forc\u00e9',
   'charger.noChargers': 'Aucun chargeur connect\u00e9',
@@ -103,12 +102,12 @@ const fr: Translations = {
   'price.removeBlock': 'Retirer le blocage {range}',
 
   // Grid Status
-  'grid.heading': '\u00c9tat du r\u00e9seau',
+  'grid.heading': 'Réseau',
   'grid.noData': 'Aucune donn\u00e9e du compteur',
   'grid.phase': 'Phase {n}',
 
   // Car Status
-  'car.heading': '\u00c9tat du v\u00e9hicule',
+  'car.heading': 'Véhicule',
   'car.noData': 'Aucune donn\u00e9e v\u00e9hicule',
   'car.vehicle': 'V\u00e9hicule',
   'car.range': 'Autonomie',
@@ -136,7 +135,6 @@ const fr: Translations = {
   'car.chargeLimitSaved': 'Enregistré',
   'car.chargeLimitError': 'Échec de la mise à jour de la limite',
   'camera.label': 'Vue en direct de la voiture par la caméra',
-  'camera.live': 'En direct',
   'camera.connecting': 'Connexion à la caméra…',
   'camera.unavailable': 'Caméra indisponible',
   'camera.unsupported': 'Ce navigateur ne peut pas lire le flux de la caméra',
@@ -171,11 +169,6 @@ const fr: Translations = {
   'schedule.chargeNow': 'Charger maintenant {hours} h',
   'schedule.skipTonight': 'Sauter cette nuit',
   'schedule.skipTonightHint': 'Bloque la charge jusqu\'à {time}',
-  'schedule.profile.inSync': 'Profil de la borne : synchronisé',
-  'schedule.profile.pending': 'Profil de la borne : en attente',
-  'schedule.profile.limited': 'Profil de la borne : en attente (limite d\'écritures)',
-  'schedule.profile.writes': 'Écritures de profil sur la dernière heure : {writes}/{budget}',
-  'schedule.profile.paused': 'Session en pause jusqu\'au prochain bloc',
   'schedule.start': 'Début',
   'schedule.end': 'Fin',
   'schedule.save': 'Enregistrer',
@@ -256,7 +249,7 @@ const fr: Translations = {
   'console.open': 'Console OCPP',
   'console.openButton': 'Ouvrir',
   'console.title': 'Console OCPP',
-  'console.warning': 'Les commandes sont envoyées à la vraie borne. Reset, ChangeAvailability, SetChargingProfile et les requêtes similaires affectent la charge, et la Zappi n\'accepte que 24 écritures de profil par heure.',
+  'console.warning': 'Les commandes sont envoyées à la vraie borne. Reset, ChangeAvailability, SetChargingProfile et les requêtes similaires affectent la charge. Le cloud myenergi refuse les profils avec une pause avant une période de charge, et la Zappi accepte au plus 24 écritures de profil par heure.',
   'console.filter': 'Filtrer les messages',
   'console.filterPlaceholder': 'Filtrer par action ou contenu',
   'console.hideAction': 'Masquer {action}',
@@ -399,6 +392,23 @@ const fr: Translations = {
   'renault.tfaSuccess': 'Vérifié. Interrogation MyRenault reprise.',
   'renault.reauthBanner': 'MyRenault nécessite une nouvelle vérification',
   'renault.reauthFix': 'Vérifier',
+  'apply.applied': 'Borne mise à jour {time}',
+  'apply.sending': 'Envoi à la borne…',
+  'apply.refused': 'La borne a refusé la modification, nouvel essai à {time}',
+  'apply.timeout': 'Pas de réponse de la borne, nouvel essai à {time}',
+  'apply.rateLimited': 'Limite de modifications atteinte, appliqué à {time}',
+  'apply.attention': 'La borne ne suit pas le planning. Si cela persiste, rebranchez le câble.',
+  'apply.chargingUntil': 'Charge autorisée jusqu\'à {time}',
+  'apply.chargingNow': 'Charge autorisée',
+  'apply.pausedUntil': 'En pause jusqu\'à {time}',
+  'apply.paused': 'En pause',
+  'apply.writes': 'Modifications de la borne dans la dernière heure : {writes}/{budget}',
+  'mode.error': 'Impossible de changer de mode : {error}',
+  'settings.eagerSession': 'Ouvrir la session au branchement',
+  'settings.eagerSessionHelp': 'Démarre une session de charge en pause dès que la voiture est branchée. La borne commence seule à l\'heure prévue, même si grosz ou internet est indisponible.',
+  'apply.waitingCar': 'En attente de la confirmation du branchement par la voiture',
+  'apply.carUnplugged': 'La voiture indique qu\'elle n\'est pas branchée : pas de démarrage',
+  'settings.requirePlugCheckHelp': 'La charge ne démarre que lorsque la voiture elle-même signale, depuis ce branchement, qu\'elle est branchée. Une autre voiture sur la borne ne reçoit jamais de démarrage.',
 };
 
 export default fr;

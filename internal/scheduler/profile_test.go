@@ -11,7 +11,7 @@ import (
 
 func planPeriods(t *testing.T, sched *Schedule) [][2]float64 {
 	t.Helper()
-	p := BuildPlanProfile(sched)
+	p := BuildPlanProfile(sched, 11000)
 	require.NotNil(t, p)
 	assert.Equal(t, types.ChargingProfilePurposeTxDefaultProfile, p.ChargingProfilePurpose)
 	assert.Equal(t, types.ChargingRateUnitWatts, p.ChargingSchedule.ChargingRateUnit)
@@ -22,9 +22,11 @@ func planPeriods(t *testing.T, sched *Schedule) [][2]float64 {
 	return out
 }
 
-func TestBuildPlanProfileNil(t *testing.T) {
-	assert.Nil(t, BuildPlanProfile(nil))
-	assert.Nil(t, BuildPlanProfile(&Schedule{}))
+func TestBuildPlanProfileNothingPlannedIsHold(t *testing.T) {
+	now := time.Date(2026, 11, 16, 1, 0, 0, 0, time.UTC)
+	withNow(t, now)
+	assert.Equal(t, [][2]float64{{0, 0}}, planPeriods(t, nil))
+	assert.Equal(t, [][2]float64{{0, 0}}, planPeriods(t, &Schedule{}))
 }
 
 func TestBuildPlanProfileConsolidatesAdjacentSamePower(t *testing.T) {
@@ -38,14 +40,16 @@ func TestBuildPlanProfileConsolidatesAdjacentSamePower(t *testing.T) {
 	assert.Equal(t, [][2]float64{{0, 11000}, {3 * 3600, 0}}, planPeriods(t, sched))
 }
 
-func TestBuildPlanProfilePreservesPowerChangeAtBoundary(t *testing.T) {
+// Touching windows at different powers are one window (the charger only
+// gets [P, 0]); the higher power is used.
+func TestBuildPlanProfileMergesTouchingWindows(t *testing.T) {
 	now := time.Date(2026, 11, 16, 1, 0, 0, 0, time.UTC)
 	withNow(t, now)
 	sched := &Schedule{Slots: []ScheduleSlot{{Periods: []SchedulePeriod{
 		{Start: now, End: now.Add(time.Hour), Power: 11000},
 		{Start: now.Add(time.Hour), End: now.Add(2 * time.Hour), Power: 7000},
 	}}}}
-	assert.Equal(t, [][2]float64{{0, 11000}, {3600, 7000}, {7200, 0}}, planPeriods(t, sched))
+	assert.Equal(t, [][2]float64{{0, 11000}, {7200, 0}}, planPeriods(t, sched))
 }
 
 func TestBuildPlanProfileSkipsCancelledAndPastPeriods(t *testing.T) {
@@ -56,19 +60,8 @@ func TestBuildPlanProfileSkipsCancelledAndPastPeriods(t *testing.T) {
 		{Cancelled: true, Periods: []SchedulePeriod{{Start: now.Add(time.Hour), End: now.Add(2 * time.Hour), Power: 11000}}},
 		{Periods: []SchedulePeriod{{Start: now.Add(3 * time.Hour), End: now.Add(4 * time.Hour), Power: 11000}}},
 	}}
-	assert.Equal(t, [][2]float64{{0, 0}, {3 * 3600, 11000}, {4 * 3600, 0}}, planPeriods(t, sched))
-}
-
-func TestBuildPlanProfileCapsBlocks(t *testing.T) {
-	now := time.Date(2026, 11, 16, 0, 0, 0, 0, time.UTC)
-	withNow(t, now)
-	var periods []SchedulePeriod
-	for i := 0; i < 2*maxProfileBlocks+4; i += 2 { // every other hour → separate blocks
-		periods = append(periods, SchedulePeriod{Start: now.Add(time.Duration(i) * time.Hour), End: now.Add(time.Duration(i+1) * time.Hour), Power: 11000})
-	}
-	p := BuildPlanProfile(&Schedule{Slots: []ScheduleSlot{{Periods: periods}}})
-	require.NotNil(t, p)
-	assert.LessOrEqual(t, len(p.ChargingSchedule.ChargingSchedulePeriod), 2*maxProfileBlocks+1)
+	assert.Equal(t, [][2]float64{{0, 0}}, planPeriods(t, sched), "hold now")
+	assert.Equal(t, now.Add(3*time.Hour), BuildPlanProfile(sched, 11000).ValidTo.Time, "expires at the next start")
 }
 
 func TestIsChargeTime(t *testing.T) {
