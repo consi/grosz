@@ -1,0 +1,151 @@
+/* App shell: navigation (sidebar or bottom bar), main column, notices. */
+.app { display: grid; grid-template-columns: minmax(0, 1fr); min-height: 100dvh; }
+
+/* Keeps the clock readable in the installed app, where content runs under the status bar. */
+.statusbar {
+  position: fixed;
+  inset: 0 0 auto;
+  z-index: var(--z-nav);
+  height: env(safe-area-inset-top);
+  background: var(--statusbar);
+}
+
+.main {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  padding: calc(env(safe-area-inset-top) + var(--gap)) var(--gutter) var(--gap);
+}
+.main__inner {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  width: 100%;
+  max-width: var(--content-max);
+  min-width: 0;
+  margin: 0 auto;
+  container: main / inline-size;
+}
+.main__inner--wide { max-width: 1840px; }
+.notices { display: grid; gap: var(--space-2); margin-bottom: var(--gap); }
+.page { display: flex; flex-direction: column; flex: 1 1 auto; min-width: 0; }
+
+.nav__item {
+  display: flex;
+  align-items: center;
+  color: var(--text-2);
+  text-decoration: none;
+  background: none;
+  border: 0;
+  -webkit-tap-highlight-color: transparent;
+}
+.nav__label { min-width: 0; }
+.app-version { font-family: var(--font-mono); font-size: var(--fs-2xs); line-height: 1.5; color: var(--text-3); user-select: text; }
+
+/* Desktop: sidebar */
+@media (min-width: 900px) {
+  .app { grid-template-columns: var(--sidebar-w) minmax(0, 1fr); }
+  .statusbar { display: none; }
+  .nav {
+    position: sticky;
+    top: 0;
+    display: flex;
+    flex-direction: column;
+    height: 100dvh;
+    padding: var(--space-4) 10px var(--space-3);
+    border-right: 1px solid var(--border);
+  }
+  .nav__brand {
+    padding: 0 10px var(--space-4);
+    font-size: var(--fs-xl);
+    font-weight: 600;
+    letter-spacing: -0.01em;
+    color: var(--brand);
+    text-decoration: none;
+  }
+  .nav__items { display: flex; flex-direction: column; gap: 2px; }
+  .nav__item {
+    gap: 10px;
+    width: 100%;
+    min-height: 34px;
+    padding: 0 10px;
+    font-size: var(--fs-sm);
+    font-weight: 500;
+    text-align: left;
+    border-radius: var(--radius-1);
+  }
+  .nav__item[aria-current='page'] { color: var(--text); font-weight: 600; background: var(--state-press); }
+  .nav__foot { display: flex; flex-direction: column; gap: var(--space-2); margin-top: auto; }
+  .nav__foot .app-version { padding: 0 10px; }
+  .main { padding-top: var(--gap); min-height: 100dvh; }
+  .page-foot { display: none; }
+}
+@media (min-width: 900px) and (hover: hover) {
+  .nav__item:hover { color: var(--text); background: var(--state-hover); }
+  .nav__item[aria-current='page']:hover { background: var(--state-press); }
+}
+
+/* Phones and tablets: bottom bar, always visible */
+@media (max-width: 899.98px) {
+  .nav {
+    position: fixed;
+    inset: auto 0 0;
+    z-index: var(--z-nav);
+    padding: 0 max(4px, env(safe-area-inset-right)) env(safe-area-inset-bottom) max(4px, env(safe-area-inset-left));
+    background: var(--surface);
+    border-top: 1px solid var(--border);
+  }
+  .nav__brand, .nav__foot { display: none; }
+  .nav__items { display: flex; }
+  .nav__item {
+    position: relative;
+    flex: 1 1 0;
+    flex-direction: column;
+    justify-content: center;
+    gap: 3px;
+    min-width: 0;
+    height: var(--tabbar-h);
+    padding: 0 2px;
+    font-size: var(--fs-2xs);
+    font-weight: 500;
+    line-height: 1.15;
+    text-align: center;
+    color: var(--text-3);
+  }
+  .nav__item[aria-current='page'] { color: var(--text); font-weight: 600; }
+  .nav__item[aria-current='page']::before {
+    content: '';
+    position: absolute;
+    top: -1px;
+    left: 22%;
+    right: 22%;
+    height: 2px;
+    background: var(--text);
+  }
+  .nav__label { max-width: 100%; overflow-wrap: anywhere; }
+  .main { padding-bottom: calc(var(--tabbar-h) + env(safe-area-inset-bottom) + var(--gap)); }
+  .page-foot { padding: var(--space-4) 0 var(--space-1); text-align: center; }
+}
+
+/* Pull to refresh (touch) */
+.ptr {
+  position: fixed;
+  top: calc(env(safe-area-inset-top) + 10px);
+  left: 50%;
+  z-index: var(--z-nav);
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  margin-left: -16px;
+  color: var(--text);
+  background: var(--overlay);
+  border: 1px solid var(--border);
+  border-radius: 50%;
+  box-shadow: var(--shadow-overlay);
+  pointer-events: none;
+}
+.ptr.is-refreshing > .icon { animation: spin 0.8s linear infinite; }
+
+/* Sign-in */
+.login { display: grid; place-items: center; min-height: 100dvh; padding: var(--space-4); }

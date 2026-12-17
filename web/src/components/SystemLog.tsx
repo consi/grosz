@@ -1,5 +1,11 @@
-import { useState, useEffect, useCallback } from 'react';
+import { memo, useEffect, useState } from 'react';
 import { useTranslation } from '../i18n';
+import { JsonView, StatusLabel } from '../ui';
+import type { Tone } from '../ui';
+import { apiFetch } from '../utils/api';
+import { DASH, isEmptyJson, prettyJson } from '../utils/format';
+import { fmtDayTime } from '../utils/time';
+import { LogView } from './LogView';
 
 interface SystemEvent {
   id: number;
@@ -13,157 +19,114 @@ interface SystemEvent {
 
 const PAGE_SIZE = 100;
 
-export function SystemLog({ refreshKey, timezone }: { refreshKey?: number; timezone: string }) {
+function levelTone(level: string): Tone | undefined {
+  if (level === 'warn') return 'warning';
+  if (level === 'error') return 'danger';
+  return undefined;
+}
+
+// Input and result may arrive as JSON text; "{}" and "null" count as empty too.
+function isEmptyValue(value: unknown): boolean {
+  if (typeof value === 'string') {
+    try { return isEmptyJson(JSON.parse(value)); } catch { return isEmptyJson(value); }
+  }
+  return isEmptyJson(value);
+}
+
+function Json({ value }: { value: unknown }) {
+  if (isEmptyValue(value)) return <p className="muted">{DASH}</p>;
+  return <JsonView value={value} text={prettyJson(value)} />;
+}
+
+export const SystemLog = memo(function SystemLog({ refreshKey, timezone }: { refreshKey?: number; timezone: string }) {
   const { t, locale } = useTranslation();
   const [events, setEvents] = useState<SystemEvent[]>([]);
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(0);
   const [filter, setFilter] = useState('');
-  const [expandedId, setExpandedId] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
-  // Sources are derived from the backend (DISTINCT source from system_events).
-  // Cached in state so the dropdown doesn't shrink while a filter is applied
-  // (filtered queries return only that source's events), so only grow it.
+  const [error, setError] = useState(false);
+  const [tick, setTick] = useState(0);
+  // The server lists every distinct source, but a filtered query only returns
+  // the filtered one, so the list only ever grows.
   const [sources, setSources] = useState<string[]>([]);
 
-  const fetchPage = useCallback(async (p: number, source: string) => {
-    try {
-      const params = new URLSearchParams({ n: String(PAGE_SIZE), offset: String(p * PAGE_SIZE) });
-      if (source) params.set('source', source);
-      const resp = await fetch(`/api/system-events?${params}`);
-      if (!resp.ok) return;
-      const data = await resp.json();
-      setEvents(data.events || []);
-      setTotal(data.total || 0);
-      // Backend returns the DISTINCT source list across all events (not just
-      // the current page). Merge into state so any source ever observed stays
-      // in the dropdown. This handles the case where filtered queries scope the
-      // sources list to one entry.
-      const incoming: string[] = Array.isArray(data.sources) ? data.sources : [];
-      if (incoming.length > 0) {
-        setSources((prev) => {
-          const merged = new Set([...prev, ...incoming]);
-          return Array.from(merged).sort();
-        });
-      }
-    } catch { /* ignore */ }
-    setLoading(false);
-  }, []);
-
   useEffect(() => {
-    const timer = window.setTimeout(() => void fetchPage(page, filter), 0);
-    return () => window.clearTimeout(timer);
-  }, [page, filter, fetchPage, refreshKey]);
+    let cancelled = false;
+    const timer = window.setTimeout(async () => {
+      setLoading(true);
+      try {
+        const params = new URLSearchParams({ n: String(PAGE_SIZE), offset: String(page * PAGE_SIZE) });
+        if (filter) params.set('source', filter);
+        const resp = await apiFetch(`/api/system-events?${params}`);
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+        const data = await resp.json();
+        if (cancelled) return;
+        setEvents(data.events || []);
+        setTotal(data.total || 0);
+        setError(false);
+        const incoming: string[] = Array.isArray(data.sources) ? data.sources : [];
+        if (incoming.length > 0) {
+          setSources((prev) => Array.from(new Set([...prev, ...incoming])).sort());
+        }
+      } catch {
+        if (!cancelled) setError(true);
+      }
+      if (!cancelled) setLoading(false);
+    }, 0);
+    return () => { cancelled = true; window.clearTimeout(timer); };
+  }, [page, filter, refreshKey, tick]);
 
-  const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
+  const renderRow = (ev: SystemEvent) => {
+    const tone = levelTone(ev.level);
+    return <>
+      <span className="lg-time num">{fmtDayTime(ev.timestamp, locale, timezone)}</span>
+      <span className="lg-src muted">{ev.source}</span>
+      <span className="lg-action">{ev.action}</span>
+      <span className="lg-level">
+        <StatusLabel size="sm" tone={tone ?? 'neutral'} icon={tone ? undefined : false}>{ev.level}</StatusLabel>
+      </span>
+    </>;
+  };
+
+  const renderDetail = (ev: SystemEvent) => <div className="lg-sections">
+    <section className="lg-section">
+      <h3 className="lg-section__label">{t('sysLog.input')}</h3>
+      <Json value={ev.input} />
+    </section>
+    <section className="lg-section">
+      <h3 className="lg-section__label">{t('sysLog.result')}</h3>
+      <Json value={ev.result} />
+    </section>
+  </div>;
 
   return (
-    <div className="card">
-      <div className="log-header">
-        <h2>{t('sysLog.heading')}</h2>
-        <div className="log-controls">
-          <span className="log-count muted">{t('common.events', { count: total })}</span>
-          <select
-            className="log-filter"
-            value={filter}
-            onChange={(e) => { setLoading(true); setFilter(e.target.value); setPage(0); }}
-          >
-            <option value="">{t('sysLog.allSources')}</option>
-            {sources.map((s) => (
-              <option key={s} value={s}>{s}</option>
-            ))}
-          </select>
-        </div>
-      </div>
-
-      {loading && !events.length ? (
-        <div className="log-empty"><p className="muted">{t('common.loading')}</p></div>
-      ) : !events.length ? (
-        <div className="log-empty">
-          <p className="muted">{t('sysLog.noEvents')}</p>
-          <p className="muted" style={{ fontSize: '0.75rem' }}>{t('sysLog.noEventsHint')}</p>
-        </div>
-      ) : (
-        <>
-          <div className="log-list">
-            {events.map((ev) => (
-              <div
-                key={ev.id}
-                className={`syslog-row ${expandedId === ev.id ? 'expanded' : ''}`}
-                onClick={() => setExpandedId(expandedId === ev.id ? null : ev.id)}
-              >
-                <span className="log-time">
-                  {formatTime(ev.timestamp, timezone, locale)}
-                </span>
-                <span className={`source-badge src-${ev.source}`}>
-                  {ev.source}
-                </span>
-                <span className="log-action">{ev.action}</span>
-                <span className={`log-level ${ev.level}`}>{ev.level}</span>
-
-                {expandedId === ev.id && (
-                  <div className="log-payload">
-                    <div className="log-detail-section">
-                      <div className="log-detail-label">{t('sysLog.input')}</div>
-                      <pre>{formatJSON(ev.input)}</pre>
-                    </div>
-                    <div className="log-detail-section">
-                      <div className="log-detail-label">{t('sysLog.result')}</div>
-                      <pre>{formatJSON(ev.result)}</pre>
-                    </div>
-                  </div>
-                )}
-              </div>
-            ))}
-          </div>
-
-          {totalPages > 1 && (
-            <div className="log-pagination">
-              <button
-                className="btn-page"
-                disabled={page === 0}
-                onClick={() => { setLoading(true); setPage(page - 1); }}
-              >
-                {t('common.previous')}
-              </button>
-              <span className="muted">
-                {t('common.page', { page: page + 1, total: totalPages })}
-              </span>
-              <button
-                className="btn-page"
-                disabled={page >= totalPages - 1}
-                onClick={() => { setLoading(true); setPage(page + 1); }}
-              >
-                {t('common.next')}
-              </button>
-            </div>
-          )}
-        </>
-      )}
-    </div>
+    <LogView
+      variant="sys"
+      rows={events}
+      total={total}
+      page={page}
+      pages={Math.max(1, Math.ceil(total / PAGE_SIZE))}
+      onPage={setPage}
+      loading={loading}
+      error={error}
+      onRefresh={() => setTick((n) => n + 1)}
+      emptyTitle={t('sysLog.noEvents')}
+      emptyHint={t('sysLog.noEventsHint')}
+      rowKey={(ev) => ev.id}
+      rowClassName={(ev) => {
+        const tone = levelTone(ev.level);
+        return tone ? `lg-row--flag tone-${tone}` : undefined;
+      }}
+      renderRow={renderRow}
+      renderDetail={renderDetail}
+      toolbar={
+        <select className="lg-filter" aria-label={t('console.filter')} value={filter}
+          onChange={(e) => { setFilter(e.target.value); setPage(0); }}>
+          <option value="">{t('sysLog.allSources')}</option>
+          {sources.map((s) => <option key={s} value={s}>{s}</option>)}
+        </select>
+      }
+    />
   );
-}
-
-function formatTime(ts: string, tz: string, locale: string): string {
-  const d = new Date(ts);
-  const date = d.toLocaleDateString(locale, { month: 'short', day: 'numeric', timeZone: tz });
-  const time = d.toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false, timeZone: tz });
-  return `${date} ${time}`;
-}
-
-function formatJSON(v: unknown): string {
-  if (v === null || v === undefined) return '\u2014';
-  if (typeof v === 'string') {
-    try {
-      return JSON.stringify(JSON.parse(v), null, 2);
-    } catch {
-      return v;
-    }
-  }
-  try {
-    const s = JSON.stringify(v, null, 2);
-    return s === '{}' ? '\u2014' : s;
-  } catch {
-    return String(v);
-  }
-}
+});

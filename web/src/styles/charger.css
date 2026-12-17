@@ -1,0 +1,115 @@
+/* Charger panel: headline, four readings, three status lines, mode switch. */
+.chg { container: chg / inline-size; }
+.chg[aria-busy='true'] .chg-head,
+.chg[aria-busy='true'] .chg-metrics { opacity: 0.55; }
+
+.chg-meta {
+  margin-left: var(--space-2);
+  font-weight: 400;
+  color: var(--text-3);
+  overflow-wrap: anywhere;
+}
+
+/* Headline: tone icon, state label, live power */
+.chg-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 32px;
+}
+.chg-head__icon { color: var(--tone-fg); }
+.chg-head__label {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: var(--fs-lg);
+  font-weight: 600;
+  line-height: 1.25;
+  color: var(--text);
+}
+.chg-head__power {
+  flex: none;
+  font-size: var(--fs-2xl);
+  font-weight: 600;
+  line-height: 1.2;
+  white-space: nowrap;
+  color: var(--text);
+}
+
+/* Readings: four fixed slots, 2 x 2 on a narrow card */
+.chg-metrics {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  margin-top: var(--space-3);
+}
+/* At four columns a slot is under 60 px: let a long value ("45.12 kWh")
+   wrap its unit instead of running into the next slot. */
+.chg-metrics :is(.stat__label, .stat__value) { white-space: normal; overflow-wrap: anywhere; }
+@container chg (min-width: 270px) {
+  .chg-metrics { grid-template-columns: repeat(4, minmax(0, 1fr)); column-gap: var(--space-3); }
+}
+
+/* Plan, apply and write-budget lines. Three lines are reserved so the switch
+   below does not move; a long warning wraps and may grow the block. */
+.chg-lines {
+  display: grid;
+  align-content: start;
+  gap: 2px;
+  min-height: calc(2 * 1.45 * var(--fs-sm) + 1.45 * var(--fs-xs) + 4px);
+  margin-top: var(--space-3);
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--border);
+}
+.chg-line {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  min-width: 0;
+  margin: 0;
+  font-size: var(--fs-sm);
+  line-height: 1.45;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+.chg-line--apply { color: var(--text-2); }
+.chg-line--budget { font-size: var(--fs-xs); color: var(--text-3); }
+.chg-line__mark {
+  display: inline-flex;
+  flex: none;
+  height: 1.45em;
+  align-items: center;
+  color: var(--tone-fg);
+}
+
+/* Further charge points (rare) */
+.chg-other {
+  margin-top: var(--space-3);
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--border);
+}
+.chg-other__id {
+  margin-bottom: var(--space-1);
+  font-size: var(--fs-xs);
+  color: var(--text-3);
+  overflow-wrap: anywhere;
+}
+.chg-other .chg-head { min-height: 28px; }
+.chg-other .chg-head__label { font-size: var(--fs-md); }
+.chg-other .chg-head__power { font-size: var(--fs-lg); }
+.chg-other .chg-metrics { margin-top: var(--space-2); }
+
+/* Mode switch, pinned to the bottom of the card */
+.chg-mode {
+  margin-top: auto;
+  padding-top: var(--space-3);
+}
+.chg-mode__error {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  min-height: calc(1.45 * var(--fs-xs));
+  margin: var(--space-1) 0 0;
+  font-size: var(--fs-xs);
+  line-height: 1.45;
+  color: var(--danger-fg);
+  overflow-wrap: anywhere;
+}
+.chg-mode__error-icon { margin-top: 1px; }

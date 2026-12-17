@@ -1,7 +1,9 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { useTranslation } from '../i18n';
 import type { ChargePointInfo, OcppEvent } from '../types';
 import { subscribeOcpp } from '../utils/ocppBus';
+import { apiFetch, jsonInit } from '../utils/api';
+import { Button, Icon, JsonView, Sheet } from '../ui';
 import {
   caretContext, childFields, jsonError, leafName, placeholderFor, tokenize, validatePayload,
   type ConsoleAction, type ConsoleField, type Warning,
@@ -43,7 +45,7 @@ function Json({ text }: { text: string }) {
     : <span key={i} className={`tok-${tok.type}`}>{tok.text}</span>)}</>;
 }
 
-export function OcppConsole({ open, onClose, timezone, chargePoints, defaultCpId }: {
+export const OcppConsole = memo(function OcppConsole({ open, onClose, timezone, chargePoints, defaultCpId }: {
   open: boolean;
   onClose: () => void;
   timezone: string;
@@ -51,26 +53,12 @@ export function OcppConsole({ open, onClose, timezone, chargePoints, defaultCpId
   defaultCpId?: string;
 }) {
   const { t } = useTranslation();
-  const ref = useRef<HTMLDialogElement>(null);
-  useEffect(() => {
-    const dialog = ref.current;
-    if (!dialog) return;
-    if (open && !dialog.open) dialog.showModal();
-    if (!open && dialog.open) dialog.close();
-    if (!open) return;
-    const root = document.documentElement;
-    const previous = root.style.overflow;
-    root.style.overflow = 'hidden';
-    return () => { root.style.overflow = previous; };
-  }, [open]);
-  return <dialog ref={ref} className="ocpp-console" aria-labelledby="ocpp-console-title"
-    onCancel={(e) => { e.preventDefault(); onClose(); }} onClose={() => { if (open) onClose(); }}>
-    {open && <ConsoleBody onClose={onClose} timezone={timezone} chargePoints={chargePoints} defaultCpId={defaultCpId} t={t} />}
-  </dialog>;
-}
+  return <Sheet open={open} onClose={onClose} title={t('console.title')} size="full" className="sheet--wide occ-sheet" dismissible={false}>
+    <ConsoleBody timezone={timezone} chargePoints={chargePoints} defaultCpId={defaultCpId} t={t} />
+  </Sheet>;
+});
 
-function ConsoleBody({ onClose, timezone, chargePoints, defaultCpId, t }: {
-  onClose: () => void;
+function ConsoleBody({ timezone, chargePoints, defaultCpId, t }: {
   timezone: string;
   chargePoints: ChargePointInfo[];
   defaultCpId?: string;
@@ -128,7 +116,7 @@ function ConsoleBody({ onClose, timezone, chargePoints, defaultCpId, t }: {
       const line = ocppLine(event);
       if (line) append([line]);
     });
-    fetch(`/api/events?n=${MAX_LINES}`)
+    apiFetch(`/api/events?n=${MAX_LINES}`)
       .then((r) => (r.ok ? r.json() : null))
       .then((d) => {
         if (cancelled || !d) return;
@@ -138,7 +126,7 @@ function ConsoleBody({ onClose, timezone, chargePoints, defaultCpId, t }: {
       })
       .catch(() => {})
       .finally(() => { if (!cancelled) setLoading(false); });
-    fetch('/api/ocpp/console/actions')
+    apiFetch('/api/ocpp/console/actions')
       .then((r) => (r.ok ? r.json() : null))
       .then((d) => { if (!cancelled && Array.isArray(d?.actions)) setActions(d.actions); })
       .catch(() => {});
@@ -298,9 +286,7 @@ function ConsoleBody({ onClose, timezone, chargePoints, defaultCpId, t }: {
     saveHistory(nextHistory);
     const result: Omit<Extract<Line, { kind: 'result' }>, 'seq' | 'kind' | 'at'> = { cpId, action: actionName };
     try {
-      const r = await fetch(`/api/charger/${encodeURIComponent(cpId)}/ocpp`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: actionName, payload }),
-      });
+      const r = await apiFetch(`/api/charger/${encodeURIComponent(cpId)}/ocpp`, jsonInit('POST', { action: actionName, payload }));
       if ((r.headers.get('content-type') ?? '').includes('json')) {
         const d = await r.json();
         Object.assign(result, { response: d.response, error: d.error || (r.ok ? undefined : `HTTP ${r.status}`), durationMs: d.durationMs });
@@ -356,73 +342,70 @@ function ConsoleBody({ onClose, timezone, chargePoints, defaultCpId, t }: {
     }
   };
 
-  return <div className="con-body">
-    <header className="con-head">
-      <h2 id="ocpp-console-title">{t('console.title')}</h2>
-      <button type="button" className="con-close" onClick={onClose} aria-label={t('common.close')} title={t('common.close')}>×</button>
-    </header>
-    <p className="con-warning" role="note">{t('console.warning')}</p>
-    <div className="con-toolbar">
-      <input type="search" value={filter} onChange={(e) => setFilter(e.target.value)}
+  return <div className="occ">
+    <p className="occ-warning tone-warning" role="note"><Icon name="alert" size={16} /><span>{t('console.warning')}</span></p>
+    <div className="occ-toolbar">
+      <input type="search" className="occ-filter" value={filter} onChange={(e) => setFilter(e.target.value)}
         placeholder={t('console.filterPlaceholder')} aria-label={t('console.filter')} />
-      {NOISY.map((action) => <button key={action} type="button" className="con-chip" aria-pressed={hidden.includes(action)}
+      {NOISY.map((action) => <Button key={action} size="sm" variant="quiet" className="occ-toggle" aria-pressed={hidden.includes(action)}
         aria-label={t('console.hideAction', { action })} title={t('console.hideAction', { action })}
         onClick={() => setHidden((h) => (h.includes(action) ? h.filter((a) => a !== action) : [...h, action]))}>
         {action}
-      </button>)}
+      </Button>)}
     </div>
-    <div className="con-scroll-wrap">
-      <div className="con-scroll" ref={scrollRef} onScroll={onScroll} role="log" aria-live="polite" aria-label={t('console.title')}>
-        {loading && !lines.length && <p className="con-empty">{t('common.loading')}</p>}
-        {!loading && !visible.length && <p className="con-empty">{t('console.empty')}</p>}
-        <ol className="con-lines">
+    <div className="occ-scroll-wrap">
+      <div className="occ-scroll" ref={scrollRef} onScroll={onScroll} role="log" aria-live="polite" aria-label={t('console.title')}>
+        {loading && !lines.length && <p className="occ-empty">{t('common.loading')}</p>}
+        {!loading && !visible.length && <p className="occ-empty">{t('console.empty')}</p>}
+        <ol className="occ-lines">
           {visible.map((line) => {
             const open = expanded.includes(line.seq);
             const toggle = () => setExpanded((x) => (open ? x.filter((s) => s !== line.seq) : [...x, line.seq]));
             if (line.kind === 'result') {
               const ok = !line.error;
-              return <li key={line.seq} className={`con-line con-result ${ok ? 'ok' : 'err'}`}>
-                <div className="con-row">
-                  <span className="con-time">{fmtTime(line.at)}</span>
-                  <span className="con-dir" aria-hidden="true">{ok ? '✓' : '✗'}</span>
-                  {multiBox && <span className="con-cb">{line.cpId}</span>}
-                  <span className="con-action">{line.action}</span>
-                  <span className="con-summary">{ok
+              return <li key={line.seq} className={`occ-line occ-line--result ${ok ? 'tone-success' : 'tone-danger'}`}>
+                <div className="occ-row">
+                  <span className="occ-time num">{fmtTime(line.at)}</span>
+                  <span className="occ-dir"><Icon name={ok ? 'check' : 'x'} size={16} /></span>
+                  {multiBox && <span className="occ-cb">{line.cpId}</span>}
+                  <span className="occ-action">{line.action}</span>
+                  <span className="occ-summary">{ok
                     ? t('console.responseIn', { ms: line.durationMs ?? 0 })
                     : t('console.errorIn', { ms: line.durationMs ?? 0, error: line.error ?? '' })}</span>
                 </div>
-                {ok && line.response !== undefined && <pre className="con-json"><Json text={pretty(line.response)} /></pre>}
+                {ok && line.response !== undefined && <JsonView className="occ-json" value={line.response} text={pretty(line.response)} />}
               </li>;
             }
             const ev = line.event;
             const send = ev.direction === 'send';
-            return <li key={line.seq} className={`con-line ${send ? 'send' : 'recv'}`}>
-              <button type="button" className="con-row" aria-expanded={open} onClick={toggle}>
-                <span className="con-time">{fmtTime(ev.timestamp)}</span>
-                <span className="con-dir" aria-label={send ? t('console.sent') : t('console.received')}>{send ? '→' : '←'}</span>
-                {multiBox && <span className="con-cb">{ev.chargeBox}</span>}
-                <span className="con-action">{ev.action}</span>
-                {!open && <span className="con-payload">{JSON.stringify(ev.payload) ?? ''}</span>}
+            return <li key={line.seq} className={`occ-line ${send ? 'occ-line--send' : 'occ-line--recv'}`}>
+              <button type="button" className="occ-row occ-row--toggle" aria-expanded={open} onClick={toggle}>
+                <span className="occ-time num">{fmtTime(ev.timestamp)}</span>
+                <span className="occ-dir"><Icon name={send ? 'arrow-right' : 'arrow-left'} size={16}
+                  label={send ? t('console.sent') : t('console.received')} /></span>
+                {multiBox && <span className="occ-cb">{ev.chargeBox}</span>}
+                <span className="occ-action">{ev.action}</span>
+                {!open && <span className="occ-payload">{JSON.stringify(ev.payload) ?? ''}</span>}
               </button>
-              {open && <pre className="con-json"><Json text={pretty(ev.payload)} /></pre>}
+              {open && <JsonView className="occ-json" value={ev.payload} text={pretty(ev.payload)} />}
             </li>;
           })}
         </ol>
       </div>
-      {unseen && <button type="button" className="con-new" onClick={scrollToBottom}>{t('console.newMessages')}</button>}
+      {unseen && <Button size="sm" icon="arrow-down" className="occ-new" onClick={scrollToBottom}>{t('console.newMessages')}</Button>}
     </div>
-    <div className="con-composer">
-      <div className="con-fields">
-        <label className="con-field con-cp">
-          <span>{t('console.chargePoint')}</span>
+    <div className="occ-composer">
+      <div className="occ-fields">
+        <label className="occ-field occ-field--cp">
+          <span className="occ-field__label">{t('console.chargePoint')}</span>
           <select value={cpId} onChange={(e) => setCpId(e.target.value)} disabled={!chargePoints.length}>
             {!connected && cpId && <option value={cpId}>{cpId}</option>}
             {chargePoints.map((cp) => <option key={cp.id} value={cp.id}>{cp.id}{cp.connected ? '' : ` (${t('console.offline')})`}</option>)}
           </select>
         </label>
-        <label className="con-field con-act">
-          <span>{t('console.action')}</span>
-          <input list="ocpp-console-actions" value={actionName} autoFocus spellCheck={false} autoCapitalize="off" autoComplete="off"
+        <label className="occ-field occ-field--act">
+          <span className="occ-field__label">{t('console.action')}</span>
+          <input list="ocpp-console-actions" value={actionName} data-autofocus spellCheck={false} autoCapitalize="off" autoComplete="off"
             placeholder={t('console.actionPlaceholder')}
             onChange={(e) => {
               const name = e.target.value;
@@ -433,18 +416,19 @@ function ConsoleBody({ onClose, timezone, chargePoints, defaultCpId, t }: {
             {actions.map((a) => <option key={a.action} value={a.action}>{a.profile}</option>)}
           </datalist>
         </label>
-        <label className="con-field con-hist">
-          <span>{t('console.history')}</span>
+        <label className="occ-field occ-field--hist">
+          <span className="occ-field__label">{t('console.history')}</span>
           <select value="" disabled={!history.length} onChange={(e) => { if (e.target.value !== '') recallHistory(Number(e.target.value)); }}>
             <option value="">{history.length ? t('console.historyPick', { count: history.length }) : t('console.historyEmpty')}</option>
             {history.map((h, i) => <option key={i} value={i}>{h.action} {h.payload.replace(/\s+/g, ' ').slice(0, 60)}</option>)}
           </select>
         </label>
       </div>
-      <div className="con-editor">
-        <pre className="con-editor-hl" ref={hlRef} aria-hidden="true"><Json text={`${text}\n`} /></pre>
+      <div className="occ-editor">
+        <pre className="occ-editor__hl" ref={hlRef} aria-hidden="true"><Json text={`${text}\n`} /></pre>
         <textarea
           ref={taRef}
+          className="occ-editor__input"
           value={text}
           wrap="off"
           spellCheck={false}
@@ -473,31 +457,31 @@ function ConsoleBody({ onClose, timezone, chargePoints, defaultCpId, t }: {
             updateCursor(e.currentTarget);
           }}
         />
-        <span className="con-measure" ref={measureRef} aria-hidden="true">0000000000</span>
-        {suggestions.length > 0 && <ul id="ocpp-console-suggest" className="con-suggest" role="listbox" aria-label={t('console.suggestions')}
+        <span className="occ-measure" ref={measureRef} aria-hidden="true">0000000000</span>
+        {suggestions.length > 0 && <ul id="ocpp-console-suggest" className="occ-suggest" role="listbox" aria-label={t('console.suggestions')}
           style={cursor.above
             ? { top: cursor.top - cursor.lineHeight - 4, left: cursor.left, transform: 'translateY(-100%)' }
             : { top: cursor.top, left: cursor.left }}>
           {suggestions.map((s, i) => <li key={s.label} id={`ocpp-suggest-${i}`} role="option" aria-selected={i === activeIndex}
-            className={i === activeIndex ? 'active' : ''}
+            className={i === activeIndex ? 'occ-suggest__item is-active' : 'occ-suggest__item'}
             onMouseDown={(e) => { e.preventDefault(); accept(s); }}>
-            <span className="con-suggest-label">{s.label}</span>
-            <span className="con-suggest-detail">{s.detail}</span>
+            <span className="occ-suggest__label">{s.label}</span>
+            <span className="occ-suggest__detail">{s.detail}</span>
           </li>)}
         </ul>}
       </div>
-      <div id="ocpp-console-status" className="con-status" aria-live="polite">
-        {jsonStatus && <p className="con-error">{jsonStatus}</p>}
-        {unknownAction && <p className="con-warn">{t('console.unknownAction', { action: actionName })}</p>}
-        {warnings.map((w, i) => <p key={i} className="con-warn">{warningText(w)}</p>)}
+      <div id="ocpp-console-status" className="occ-status" aria-live="polite">
+        {jsonStatus && <p className="occ-status__line tone-danger"><Icon name="alert" size={16} /><span>{jsonStatus}</span></p>}
+        {unknownAction && <p className="occ-status__line tone-warning"><Icon name="alert" size={16} /><span>{t('console.unknownAction', { action: actionName })}</span></p>}
+        {warnings.map((w, i) => <p key={i} className="occ-status__line tone-warning"><Icon name="alert" size={16} /><span>{warningText(w)}</span></p>)}
       </div>
-      <div className="con-actions">
-        <button type="button" className="btn-sm" disabled={!!error} onClick={() => replaceText(pretty(JSON.parse(text)), 0)}>{t('console.format')}</button>
-        <button type="button" className="btn-sm" disabled={!actionDef} onClick={() => loadTemplate(actionName)}>{t('console.template')}</button>
-        <span className="con-hint">{t('console.shortcuts')}</span>
-        <button type="button" className="btn-sm primary con-send" disabled={!canSend} onClick={() => void send()}>
-          {sendingSince !== null ? <><span className="con-spinner" aria-hidden="true" />{t('console.sending', { seconds: elapsed })}</> : t('console.send')}
-        </button>
+      <div className="occ-actions">
+        <Button size="sm" disabled={!!error} onClick={() => replaceText(pretty(JSON.parse(text)), 0)}>{t('console.format')}</Button>
+        <Button size="sm" disabled={!actionDef} onClick={() => loadTemplate(actionName)}>{t('console.template')}</Button>
+        <span className="occ-hint">{t('console.shortcuts')}</span>
+        <Button variant="primary" className="occ-send" busy={sendingSince !== null} disabled={!canSend} onClick={() => void send()}>
+          {sendingSince !== null ? t('console.sending', { seconds: elapsed }) : t('console.send')}
+        </Button>
       </div>
     </div>
   </div>;

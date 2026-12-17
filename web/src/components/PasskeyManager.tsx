@@ -1,6 +1,8 @@
-import { useState, useEffect } from 'react';
+import { memo, useCallback, useEffect, useMemo, useState } from 'react';
 import { prepareCreationOptions, encodeRegistrationResponse } from '../utils/webauthn';
 import { useTranslation } from '../i18n';
+import { Button, ConfirmButton, Field } from '../ui';
+import { apiFetch, jsonInit } from '../utils/api';
 
 interface Credential {
   id: string;
@@ -8,7 +10,9 @@ interface Credential {
   createdAt: string;
 }
 
-export function PasskeyManager() {
+const isCancelled = (err: unknown) => err instanceof DOMException && (err.name === 'NotAllowedError' || err.name === 'AbortError');
+
+export const PasskeyManager = memo(function PasskeyManager() {
   const { t, locale } = useTranslation();
   const [credentials, setCredentials] = useState<Credential[]>([]);
   const [showRegister, setShowRegister] = useState(false);
@@ -16,103 +20,117 @@ export function PasskeyManager() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
 
-  const fetchCredentials = () => {
-    fetch('/api/webauthn/credentials')
-      .then((r) => r.json())
-      .then((d) => setCredentials(d.credentials || []))
+  const fetchCredentials = useCallback(() => {
+    apiFetch('/api/webauthn/credentials')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => { if (d) setCredentials(d.credentials || []); })
       .catch(() => {});
-  };
+  }, []);
 
-  useEffect(fetchCredentials, []);
+  useEffect(fetchCredentials, [fetchCredentials]);
 
   const handleRegister = async () => {
-    if (!newName.trim()) return;
+    if (!newName.trim() || loading) return;
     setLoading(true);
     setError('');
     try {
-      const beginResp = await fetch('/api/webauthn/register/begin', { method: 'POST' });
-      if (!beginResp.ok) throw new Error('Failed to start registration');
+      const beginResp = await apiFetch('/api/webauthn/register/begin', { method: 'POST' });
+      if (!beginResp.ok) throw new Error('begin');
       const beginData = await beginResp.json();
 
       const creationOptions = prepareCreationOptions(beginData.options);
       const credential = await navigator.credentials.create({ publicKey: creationOptions });
-      if (!credential) throw new Error('No credential returned');
+      if (!credential) throw new Error('no credential');
 
-      const completeResp = await fetch('/api/webauthn/register/complete', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          challengeKey: beginData.challengeKey,
-          name: newName.trim(),
-          ...encodeRegistrationResponse(credential as PublicKeyCredential),
-        }),
-      });
-
+      const completeResp = await apiFetch('/api/webauthn/register/complete', jsonInit('POST', {
+        challengeKey: beginData.challengeKey,
+        name: newName.trim(),
+        ...encodeRegistrationResponse(credential as PublicKeyCredential),
+      }));
       if (!completeResp.ok) {
-        const data = await completeResp.text();
-        throw new Error(data || t('passkey.failed'));
+        // The server explains a refused registration in plain text.
+        const text = await completeResp.text().catch(() => '');
+        setError(text.trim() || t('passkey.failed'));
+        return;
       }
 
       setNewName('');
       setShowRegister(false);
       fetchCredentials();
     } catch (err) {
-      if (err instanceof DOMException && err.name === 'NotAllowedError') {
-        setError(t('passkey.cancelled'));
-      } else {
-        setError(err instanceof Error ? err.message : t('passkey.failed'));
-      }
+      setError(isCancelled(err) ? t('passkey.cancelled') : t('passkey.failed'));
     } finally {
       setLoading(false);
     }
   };
 
-  const handleDelete = async (id: string, name: string) => {
-    if (!confirm(t('passkey.deleteConfirm', { name }))) return;
-    await fetch(`/api/webauthn/credentials/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  const handleDelete = async (id: string) => {
+    setError('');
+    try {
+      const resp = await apiFetch(`/api/webauthn/credentials/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      if (!resp.ok) setError(t('passkey.failed'));
+    } catch {
+      setError(t('passkey.failed'));
+    }
     fetchCredentials();
   };
 
+  const dateFmt = useMemo(() => new Intl.DateTimeFormat(locale, { day: 'numeric', month: 'short', year: 'numeric' }), [locale]);
+  const fmtDate = (iso: string) => {
+    const d = new Date(iso);
+    return Number.isNaN(d.getTime()) ? '' : dateFmt.format(d);
+  };
+
   return (
-    <div>
+    <div className="pk">
       {credentials.length > 0 && (
-        <div className="passkey-list">
+        <ul className="pk-list">
           {credentials.map((c) => (
-            <div key={c.id} className="passkey-row">
-              <div>
-                <span className="passkey-name">{c.name}</span>
-                <span className="passkey-date">{new Date(c.createdAt).toLocaleDateString(locale)}</span>
-              </div>
-              <button className="btn btn-sm" onClick={() => handleDelete(c.id, c.name)}>{t('common.delete')}</button>
-            </div>
+            <li key={c.id} className="pk-row">
+              <span className="pk-row__name">{c.name}</span>
+              <span className="pk-row__date muted num">{fmtDate(c.createdAt)}</span>
+              <ConfirmButton
+                size="sm"
+                variant="quiet"
+                icon="trash"
+                label={t('common.delete')}
+                announce={t('passkey.deleteConfirm', { name: c.name })}
+                onConfirm={() => handleDelete(c.id)}
+              />
+            </li>
           ))}
-        </div>
+        </ul>
       )}
 
-      {error && <div className="login-error" style={{ marginBottom: '0.5rem' }}>{error}</div>}
+      <p className="pk-error" role="alert">{error}</p>
 
       {showRegister ? (
-        <div className="passkey-register">
-          <input
-            type="text"
-            placeholder={t('passkey.name')}
-            value={newName}
-            onChange={(e) => setNewName(e.target.value)}
-            onKeyDown={(e) => e.key === 'Enter' && handleRegister()}
-            autoFocus
-          />
-          <button className="btn primary btn-sm" onClick={handleRegister} disabled={loading || !newName.trim()}>
-            {loading ? t('passkey.registering') : t('passkey.register')}
-          </button>
-          <button className="btn btn-sm" onClick={() => { setShowRegister(false); setError(''); }}>{t('common.cancel')}</button>
-        </div>
+        <form className="pk-add" onSubmit={(e) => { e.preventDefault(); void handleRegister(); }}>
+          <Field label={t('passkey.name')} layout="stack">
+            {(a11y) => (
+              <input
+                {...a11y}
+                type="text"
+                value={newName}
+                onChange={(e) => setNewName(e.target.value)}
+                autoFocus
+              />
+            )}
+          </Field>
+          <div className="pk-add__actions">
+            <Button type="submit" size="sm" variant="primary" busy={loading} disabled={!newName.trim()}>
+              {loading ? t('passkey.registering') : t('passkey.register')}
+            </Button>
+            <Button size="sm" disabled={loading} onClick={() => { setShowRegister(false); setError(''); }}>
+              {t('common.cancel')}
+            </Button>
+          </div>
+        </form>
       ) : (
-        <button className="btn primary btn-sm" onClick={() => setShowRegister(true)}>{t('passkey.addPasskey')}</button>
+        <Button size="sm" icon="key" onClick={() => setShowRegister(true)}>{t('passkey.addPasskey')}</Button>
       )}
 
-      <div className="passkey-note">
-        {t('passkey.hostNote', { hostname: window.location.hostname })}
-      </div>
+      <p className="pk-note">{t('passkey.hostNote', { hostname: window.location.hostname })}</p>
     </div>
   );
-}
+});

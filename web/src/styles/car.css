@@ -1,0 +1,144 @@
+/* Car panel (veh-) and the live camera inside it (cam-). */
+.veh-panel {
+  container: veh / inline-size;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  height: 100%;
+}
+.veh-panel > .panel__head { margin-bottom: 0; }
+
+.veh-title { display: inline-flex; align-items: center; gap: var(--space-2); min-width: 0; }
+.veh-title__text { min-width: 0; overflow-wrap: anywhere; }
+.veh-thumb { flex: none; width: 56px; height: auto; max-height: 32px; object-fit: contain; }
+
+.veh-soc {
+  font-size: var(--fs-3xl);
+  font-weight: 600;
+  line-height: 1;
+  color: var(--text);
+  white-space: nowrap;
+}
+.veh-soc__unit { margin-left: 2px; font-size: var(--fs-lg); font-weight: 500; color: var(--text-3); }
+
+/* SoC meter with min / safe marker ticks and a visible legend */
+.veh-gauge { display: grid; gap: 6px; }
+.veh-meter {
+  position: relative;
+  height: 8px;
+  background: var(--sunken);
+  border-radius: var(--radius-1);
+}
+.veh-meter__fill {
+  height: 100%;
+  background: var(--tone-fg);
+  border-radius: var(--radius-1);
+  transition: background-color var(--dur-2) var(--ease);
+}
+.veh-meter__tick {
+  position: absolute;
+  top: -3px;
+  bottom: -3px;
+  width: 2px;
+  margin-left: -1px;
+}
+.veh-meter__tick--min, .veh-legend__swatch--min { background: var(--danger-fg); }
+.veh-meter__tick--safe, .veh-legend__swatch--safe { background: var(--text); }
+.veh-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px var(--space-4);
+  font-size: var(--fs-2xs);
+  color: var(--text-3);
+}
+.veh-legend__item { display: inline-flex; align-items: center; gap: 6px; }
+.veh-legend__swatch { flex: none; width: 2px; height: 10px; }
+
+/* Body: info column, camera below (narrow) or beside it (wide) */
+.veh-body { display: flex; flex-direction: column; flex: 1 1 auto; gap: var(--space-3); min-height: 0; }
+.veh-info { display: flex; flex-direction: column; flex: 1 1 auto; gap: var(--space-3); min-width: 0; }
+.veh-empty { color: var(--text-3); font-size: var(--fs-sm); }
+.veh-stats .stat__value { white-space: normal; }
+.veh-body > .cam-box { flex: none; }
+
+/* Charge-limit stepper */
+.veh-limit {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 2px var(--space-3);
+  margin-top: auto;
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--border);
+}
+.veh-limit__label { font-size: var(--fs-sm); color: var(--text-2); }
+.veh-limit__stepper { display: flex; align-items: center; gap: var(--space-2); }
+.veh-limit__value { display: inline-flex; align-items: center; gap: 2px; }
+.veh-limit__input {
+  width: 3.5em;
+  min-height: var(--control-h);
+  padding: 0 4px;
+  text-align: center;
+  font-weight: 600;
+  -moz-appearance: textfield;
+  appearance: textfield;
+}
+.veh-limit__input::-webkit-inner-spin-button,
+.veh-limit__input::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
+.veh-limit__unit { font-size: var(--fs-sm); color: var(--text-3); }
+.veh-limit__hint {
+  grid-column: 1 / -1;
+  min-height: 1.4em;
+  font-size: var(--fs-xs);
+  color: var(--text-3);
+  text-align: right;
+}
+.veh-limit__hint.is-error { color: var(--danger-fg); }
+
+/* Live camera: a video surface is dark in both themes */
+.cam-box {
+  position: relative;
+  width: 100%;
+  min-width: 0;
+  overflow: hidden;
+  color: #fff;
+  background: #000;
+  border-radius: var(--radius-1);
+}
+.cam-video { width: 100%; height: 100%; object-fit: contain; background: #000; }
+.cam-overlay {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  font-size: var(--fs-sm);
+  text-align: center;
+  color: #fff;
+}
+.cam-spinner { width: 20px; height: 20px; }
+.cam-retry.btn, .cam-retry.btn:active:not(:disabled) { color: #fff; background: transparent; border-color: color-mix(in srgb, #fff 55%, transparent); }
+.cam-fs.icon-btn {
+  position: absolute;
+  right: var(--space-2);
+  bottom: var(--space-2);
+  color: #fff;
+  background: color-mix(in srgb, #000 55%, transparent);
+}
+@media (hover: hover) {
+  .cam-retry.btn:hover:not(:disabled) { background: color-mix(in srgb, #fff 14%, transparent); }
+  .cam-fs.icon-btn:hover:not(:disabled) { color: #fff; background-color: color-mix(in srgb, #000 75%, transparent); }
+}
+
+@container veh (min-width: 520px) {
+  .veh-body { flex-direction: row; align-items: stretch; }
+  .veh-body > .cam-box {
+    order: -1;
+    flex: 0 0 60%;
+    align-self: flex-start;
+    max-height: min(34vh, 340px);
+  }
+}

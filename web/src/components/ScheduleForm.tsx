@@ -1,8 +1,10 @@
-import { useState, type ReactNode } from 'react';
-import type { PeriodReason, PlanMode, ProfileStatus, Schedule, ScheduleOverride, SchedulePeriod } from '../types';
+import { memo, useId, useMemo, useState } from 'react';
+import type { PeriodReason, PlanMode, Schedule, ScheduleOverride, SchedulePeriod } from '../types';
 import { useTranslation, type TranslationKey } from '../i18n';
-import { PeriodEditor } from './PeriodEditor';
+import { Button, Field, Icon, IconButton, Notice, Panel, Sheet, StatusLabel } from '../ui';
+import { PeriodSheet } from './PeriodSheet';
 import { useNow } from '../hooks/useNow';
+import { fmtDay, fmtTime, makeWhen, validIso } from '../utils/time';
 import {
   fromZonedInput, minuteNow, nextDeparture, toZonedInput,
   type ChargingWindow, type SaveOverride, type DeleteOverride, type MutationResult,
@@ -35,7 +37,6 @@ interface Props {
   onTripStart: (target: number, readyBy: string) => Promise<MutationResult>;
   onTripCancel: () => Promise<MutationResult>;
   timezone: string;
-  control?: ProfileStatus;
   refreshing: boolean;
 }
 
@@ -47,6 +48,8 @@ type WindowRow = {
   cancelledDate?: string;
 };
 
+type Editing = { window: ChargingWindow; id?: number; original?: ChargingWindow; add: boolean };
+
 const REASON_KEYS: Record<Exclude<PeriodReason, 'manual'>, TranslationKey> = {
   needed: 'schedule.reason.needed',
   cheapest: 'schedule.reason.cheapest',
@@ -56,53 +59,16 @@ const REASON_KEYS: Record<Exclude<PeriodReason, 'manual'>, TranslationKey> = {
   cheapFill: 'schedule.reason.cheapFill',
 };
 
-// Skip reasons that the plan banner already explains for the matching mode.
-const SKIP_IMPLIED_BY: Record<string, PlanMode> = {
-  target_reached: 'full',
-  user_cancelled: 'paused',
-  no_rates: 'noRates',
-  waiting_cheaper: 'wait',
-};
+const HOUR = 3600000;
+const NO_WINDOW: ChargingWindow = { start: '', end: '' };
 
-// Go encodes an unset time.Time as year 1; treat that like a missing value.
-const validIso = (iso?: string): iso is string => !!iso && Date.parse(iso) > 0;
+const sameWindow = (a: ChargingWindow, b: ChargingWindow) =>
+  Date.parse(a.start) === Date.parse(b.start) && Date.parse(a.end) === Date.parse(b.end);
 
-function ActionIcon({ children, label, onClick, disabled, danger = false }: {
-  children: ReactNode; label: string; onClick: () => void; disabled: boolean; danger?: boolean;
-}) {
-  return <button className={`schedule-action${danger ? ' danger' : ''}`} title={label} aria-label={label}
-    disabled={disabled} onClick={onClick}>
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{children}</svg>
-  </button>;
-}
-
-export function ScheduleForm({ schedule, overrides, plan, skipReason, skipReasonKey, skipReasonParams,
-  onApply, onCancel, onCreateOverride, onDeleteOverride, onTripStart, onTripCancel,
-  timezone, control, refreshing }: Props) {
-  const { t, locale } = useTranslation();
-  const [editing, setEditing] = useState<{ window: ChargingWindow; id?: number; original?: ChargingWindow } | null>(null);
-  const [tripOpen, setTripOpen] = useState(false);
-  const [error, setError] = useState('');
-  const [busy, setBusy] = useState(false);
-  const now = useNow();
-  const date = (iso: string) => new Date(iso).toLocaleDateString(locale, {
-    timeZone: timezone, weekday: 'short', day: 'numeric', month: 'short',
-  });
-  const time = (iso: string) => new Date(iso).toLocaleTimeString(locale, {
-    timeZone: timezone, hour: '2-digit', minute: '2-digit', hour12: false,
-  });
-  // Short "when": just the time today, otherwise weekday + time.
-  const when = (iso: string) => {
-    const day = (d: Date) => d.toLocaleDateString('en-CA', { timeZone: timezone });
-    const target = new Date(iso);
-    if (day(target) === day(new Date())) return time(iso);
-    return `${target.toLocaleDateString(locale, { timeZone: timezone, weekday: 'short' })} ${time(iso)}`;
-  };
-  const sameWindow = (a: ChargingWindow, b: ChargingWindow) =>
-    Date.parse(a.start) === Date.parse(b.start) && Date.parse(a.end) === Date.parse(b.end);
+// Saved manual windows live in the same list as automatic periods, including
+// during the debounce. Their stable IDs remain the source of edit/delete actions.
+function buildRows(schedule: Schedule | undefined, overrides: ScheduleOverride[]): WindowRow[] {
   const slots = schedule?.slots || [];
-  // Saved manual windows live in the same list as automatic periods, including
-  // during the debounce. Their stable IDs remain the source of edit/delete actions.
   const rows: WindowRow[] = overrides.filter((o) => o.kind === 'force').map((override) => {
     const slot = slots.find((s) => (s.periods || []).some((p) => p.source === 'user_force' && sameWindow(p, override)));
     return { key: `override-${override.id}`, window: override, override,
@@ -118,10 +84,36 @@ export function ScheduleForm({ schedule, overrides, plan, skipReason, skipReason
         cancelledDate: slot.cancelled ? slot.date : undefined });
     }
   }
-  rows.sort((a, b) => Date.parse(a.window.start) - Date.parse(b.window.start));
-  const activeOverrides = overrides
+  return rows.sort((a, b) => Date.parse(a.window.start) - Date.parse(b.window.start));
+}
+
+function dayAndRange(w: ChargingWindow, locale: string, tz: string): { day: string; range: string } {
+  const day = fmtDay(w.start, locale, tz, { weekday: true });
+  const endDay = fmtDay(w.end, locale, tz, { weekday: true });
+  return { day, range: `${fmtTime(w.start, locale, tz)}–${day !== endDay ? `${endDay} ` : ''}${fmtTime(w.end, locale, tz)}` };
+}
+
+export const ScheduleForm = memo(function ScheduleForm({ schedule, overrides, plan, skipReason, skipReasonKey,
+  skipReasonParams, onApply, onCancel, onCreateOverride, onDeleteOverride, onTripStart, onTripCancel,
+  timezone, refreshing }: Props) {
+  const { t, locale } = useTranslation();
+  const [editing, setEditing] = useState<Editing | null>(null);
+  const [tripOpen, setTripOpen] = useState(false);
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const now = useNow();
+  const when = useMemo(() => makeWhen(locale, timezone, now), [locale, timezone, now]);
+  const rows = useMemo(() => buildRows(schedule, overrides), [schedule, overrides]);
+  const activeOverrides = useMemo(() => overrides
     .filter((o) => Date.parse(o.end) > now)
-    .sort((a, b) => Date.parse(a.start) - Date.parse(b.start));
+    .sort((a, b) => Date.parse(a.start) - Date.parse(b.start)), [overrides, now]);
+  // Formatting builds Intl formatters per call; do it once per data change, not on every live update.
+  const rowText = useMemo(() => rows.map((r) => dayAndRange(r.window, locale, timezone)), [rows, locale, timezone]);
+  const overrideText = useMemo(() => activeOverrides.map((o) => dayAndRange(o, locale, timezone)),
+    [activeOverrides, locale, timezone]);
+  const departure = useMemo(() => nextDeparture(plan.departureTime || '07:00', timezone, new Date(now)),
+    [plan.departureTime, timezone, now]);
+
   const act = async (action: () => Promise<MutationResult>) => {
     setBusy(true);
     setError('');
@@ -138,188 +130,176 @@ export function ScheduleForm({ schedule, overrides, plan, skipReason, skipReason
     void act(() => onCreateOverride({ kind: 'block', start: row.window.start, end: row.window.end }, row.override?.id));
   };
   const add = () => {
-    const start = Math.ceil(Date.now() / 3600000) * 3600000;
-    setEditing({ window: { start: new Date(start).toISOString(), end: new Date(start + 3600000).toISOString() } });
+    const start = Math.ceil(Date.now() / HOUR) * HOUR;
+    setTripOpen(false);
+    setEditing({ window: { start: new Date(start).toISOString(), end: new Date(start + HOUR).toISOString() }, add: true });
+  };
+  const edit = (row: WindowRow) => {
+    setTripOpen(false);
+    setEditing({
+      window: row.window, id: row.override?.id, add: false,
+      original: row.override ? undefined : { start: row.window.start, end: row.window.end },
+    });
   };
   const chargeNow = (hours: number) => {
     const start = minuteNow();
     void act(() => onCreateOverride({
-      kind: 'force', start: new Date(start).toISOString(), end: new Date(start + hours * 3600000).toISOString(),
+      kind: 'force', start: new Date(start).toISOString(), end: new Date(start + hours * HOUR).toISOString(),
     }));
   };
-  const departure = nextDeparture(plan.departureTime || '07:00', timezone, new Date(now));
   const skipTonight = () => {
     const start = minuteNow();
-    void act(() => onCreateOverride({ kind: 'block', start: new Date(start).toISOString(), end: departure }));
+    // `departure` follows a once-a-minute clock; recompute so the block never ends before it starts.
+    const end = nextDeparture(plan.departureTime || '07:00', timezone, new Date(start));
+    void act(() => onCreateOverride({ kind: 'block', start: new Date(start).toISOString(), end }));
   };
   const tripActive = !!plan.tripActive || validIso(plan.tripReadyBy);
-  const applyText = control ? applyLine(control, t, when) : null;
+  // A trip started elsewhere unmounts the trip sheet; forget it so it does not pop up when the trip ends.
+  if (tripOpen && tripActive) setTripOpen(false);
 
-  // One-line explanation of what the planner is doing and why.
   const mode = plan.mode ?? schedule?.mode;
-  const readyBy = validIso(schedule?.readyBy) ? schedule.readyBy : undefined;
-  const banner = (() => {
-    switch (mode) {
-      case 'charge': return t('plan.charge', {
-        target: Math.round(schedule?.target || plan.normalTarget),
-        time: readyBy ? when(readyBy) : plan.departureTime,
-      });
-      case 'wait': return t('plan.wait', { soc: Math.round(plan.soc), safe: Math.round(plan.safeSoc) });
-      case 'trip': {
-        const by = validIso(plan.tripReadyBy) ? plan.tripReadyBy : readyBy;
-        return t('plan.trip', {
-          target: Math.round(plan.socTarget || schedule?.target || 0),
-          time: by ? when(by) : plan.departureTime,
-        });
-      }
-      case 'floor': return t('plan.floor', { min: Math.round(plan.minSoc) });
-      case 'full': return t('plan.full');
-      case 'paused': return t('plan.paused');
-      case 'noRates': return t('plan.noRates');
-      default: return '';
-    }
-  })();
-  const showSkip = !!skipReason && !(skipReasonKey && mode && SKIP_IMPLIED_BY[skipReasonKey] === mode);
   const skipMessage = skipReasonKey
     ? t(`schedule.skip.${skipReasonKey}` as TranslationKey, skipReasonParams)
     : skipReason || '';
   const paused = skipReasonKey === 'user_cancelled' || mode === 'paused';
-  const reasonLabel = (row: WindowRow, manual: boolean) => {
-    if (manual) return t('schedule.manual');
+  const reasonLabel = (row: WindowRow) => {
+    if (row.override) return t('schedule.manual');
     const reason = row.period?.reason;
     if (!reason || reason === 'manual') return t('schedule.automatic');
-    const label = t(REASON_KEYS[reason], { soc: Math.round(row.period?.fillSoc ?? 0) });
-    return label;
+    return t(REASON_KEYS[reason], { soc: Math.round(row.period?.fillSoc ?? 0) });
   };
 
-  return <section className="card schedule-card">
-    <div className="card-head schedule-title">
-      <h2>{t('schedule.heading')}</h2>
-      {refreshing && <span className="schedule-updating" role="status">{t('schedule.updating')}</span>}
-    </div>
-    {banner && <p className={`plan-banner plan-${mode}`} role="status">{banner}</p>}
-    {error && <div className="custom-period-error" role="alert">{error}</div>}
-    {showSkip && <p className="schedule-notice">
-      {t('schedule.automaticSkipped', { reason: skipMessage })}
-    </p>}
-    {schedule && <div className="schedule-totals" aria-busy={refreshing}>
-      <strong className="num">{schedule.energy} <span>kWh</span></strong>
-      <span className="num">{t('schedule.estCost', { cost: (schedule.cost ?? 0).toFixed(2) })}</span>
+  const updating = <span className="sched-updating">
+    <span className="sched-updating__size" aria-hidden="true">{t('schedule.updating')}</span>
+    <span className="sched-updating__live" role="status">{refreshing ? t('schedule.updating') : ''}</span>
+  </span>;
+
+  return <Panel className="sched" title={t('schedule.heading')} aside={updating}>
+    {schedule && <div className="sched-totals" aria-busy={refreshing}>
+      <p className="sched-totals__energy">{schedule.energy} <span className="sched-totals__unit">kWh</span></p>
+      <p className="sched-totals__cost num">{t('schedule.estCost', { cost: (schedule.cost ?? 0).toFixed(2) })}</p>
     </div>}
-    <div className="schedule-windows">
-      {rows.map((row) => {
-        const manual = !!row.override || row.period?.source === 'user_force';
-        const reason = manual ? 'manual' : row.period?.reason ?? 'auto';
-        return <div key={row.key} className={`schedule-window${manual ? ' manual' : ''}${row.cancelledDate ? ' cancelled' : ''}`}>
-          <div className="schedule-window-info">
-            <div className="schedule-window-date">{date(row.window.start)} <span className={`schedule-window-kind reason-${reason}`}>{reasonLabel(row, manual)}</span></div>
-            <div className="schedule-window-time">{time(row.window.start)}<span>–</span>{date(row.window.start) !== date(row.window.end) && `${date(row.window.end)} `}{time(row.window.end)}</div>
-          </div>
-          <div className="schedule-window-actions">
-            {row.cancelledDate ? <button className="btn-sm" disabled={busy}
-              onClick={() => void act(() => onCreateOverride({kind: 'force', start: row.window.start, end: row.window.end}, row.override?.id))}>{t('schedule.restore')}</button> : <>
-              <ActionIcon label={t('schedule.edit')} disabled={busy} onClick={() => setEditing({
-                window: row.window, id: row.override?.id,
-                original: row.override ? undefined : { start: row.window.start, end: row.window.end },
-              })}><path d="m16 3 5 5-12 12-6 1 1-6Z" /><path d="m14 5 5 5" /></ActionIcon>
-              <ActionIcon label={t('schedule.delete')} disabled={busy} danger onClick={() => remove(row)}>
-                <path d="M3 6h18M9 6V3h6v3m-10 0 1 15h12l1-15M10 10v7m4-7v7" />
-              </ActionIcon>
-              {row.override && <details className="schedule-more">
-                <summary aria-label={t('schedule.more')} title={t('schedule.more')}>•••</summary>
-                <button disabled={busy} onClick={(event) => {
-                  event.currentTarget.closest('details')?.removeAttribute('open');
-                  void act(() => onDeleteOverride(row.override!.id));
-                }}>{t('schedule.unpin')}</button>
-              </details>}
-            </>}
-          </div>
-        </div>;
-      })}
-    </div>
-    {activeOverrides.length > 0 && <div className="schedule-overrides">
-      <div className="schedule-overrides-title">{t('schedule.overrides')} <span>{activeOverrides.length}</span></div>
-      {activeOverrides.map((o) => <div className="schedule-override-row" key={o.id}>
-        <span className={`override-kind ${o.kind}`}>{t(o.kind === 'force' ? 'schedule.forced' : 'schedule.blocked')}</span>
-        <span className="override-range num">{date(o.start)} · {time(o.start)}–{date(o.start) !== date(o.end) && `${date(o.end)} `}{time(o.end)}</span>
-        {o.kind === 'block' && <button className="btn-sm" disabled={busy}
-          onClick={() => void act(() => onCreateOverride({kind: 'force', start: o.start, end: o.end}, o.id))}>{t('schedule.restore')}</button>}
-        <ActionIcon label={t('schedule.removeOverride')} disabled={busy} danger onClick={() => void act(() => onDeleteOverride(o.id))}>
-          <path d="M18 6 6 18M6 6l12 12" />
-        </ActionIcon>
-      </div>)}
-    </div>}
-    <div className="schedule-quick" role="group" aria-label={t('schedule.quickActions')}>
-      <button className="btn-sm" disabled={busy} onClick={() => chargeNow(1)}>{t('schedule.chargeNow', { hours: 1 })}</button>
-      <button className="btn-sm" disabled={busy} onClick={() => chargeNow(2)}>{t('schedule.chargeNow', { hours: 2 })}</button>
-      <button className="btn-sm" disabled={busy} onClick={skipTonight} title={t('schedule.skipTonightHint', { time: when(departure) })}>{t('schedule.skipTonight')}</button>
+
+    <div className="sched-quick" role="group" aria-label={t('schedule.quickActions')}>
+      <Button disabled={busy} onClick={() => chargeNow(1)}>{t('schedule.chargeNow', { hours: 1 })}</Button>
+      <Button disabled={busy} onClick={() => chargeNow(2)}>{t('schedule.chargeNow', { hours: 2 })}</Button>
+      <Button className="sched-quick__two" disabled={busy} onClick={skipTonight}>
+        <span>{t('schedule.skipTonight')}</span>
+        <span className="sched-quick__sub">{t('schedule.skipTonightHint', { time: when(departure) })}</span>
+      </Button>
       {tripActive
-        ? <button className="btn-sm danger" disabled={busy} onClick={() => void act(onTripCancel)}>{t('trip.cancel')}</button>
-        : <button className="btn-sm" disabled={busy} aria-expanded={tripOpen} onClick={() => { setEditing(null); setTripOpen((o) => !o); }}>{t('trip.button')}</button>}
+        ? <Button variant="danger" disabled={busy} onClick={() => void act(onTripCancel)}>{t('trip.cancel')}</Button>
+        : <Button disabled={busy} aria-haspopup="dialog"
+          onClick={() => { setEditing(null); setTripOpen(true); }}>{t('trip.button')}</Button>}
     </div>
-    {tripActive && <p className="trip-status">{validIso(plan.tripReadyBy)
-      ? t('trip.active', { target: Math.round(plan.socTarget), time: when(plan.tripReadyBy) })
-      : t('trip.activeNoTime', { target: Math.round(plan.socTarget) })}</p>}
-    {plan.fillActive && !tripActive && <p className="fill-status">{t('plan.fillActive', { target: Math.round(plan.socTarget) })}</p>}
-    {tripOpen && !tripActive && <TripForm timezone={timezone} departure={departure}
-      onCancel={() => setTripOpen(false)}
+
+    {error && <p className="sched-error" role="alert"><Icon name="alert" size={16} /><span>{error}</span></p>}
+
+    {skipReason && <Notice tone="neutral">
+      {t('schedule.automaticSkipped', { reason: skipMessage })}
+    </Notice>}
+
+    {tripActive && <p className="sched-line">
+      <StatusLabel tone="info" icon="calendar-bolt" size="sm">{validIso(plan.tripReadyBy)
+        ? t('trip.active', { target: Math.round(plan.socTarget), time: when(plan.tripReadyBy) })
+        : t('trip.activeNoTime', { target: Math.round(plan.socTarget) })}</StatusLabel>
+    </p>}
+    {plan.fillActive && !tripActive && <p className="sched-line">
+      <StatusLabel tone="success" icon="bolt" size="sm">{t('plan.fillActive', { target: Math.round(plan.socTarget) })}</StatusLabel>
+    </p>}
+
+    <div className="sched-scroll">
+      {rows.length > 0 && <ul className="sched-list">
+        {rows.map((row, i) => {
+          const { override } = row;
+          const floor = !override && row.period?.reason === 'floor';
+          return <li key={row.key} className={`sched-row${row.cancelledDate ? ' is-cancelled' : ''}`}>
+            <div className="sched-row__info">
+              <div className="sched-row__meta">
+                <span className="sched-row__date">{rowText[i].day}</span>
+                {floor
+                  ? <StatusLabel tone="danger" size="sm">{reasonLabel(row)}</StatusLabel>
+                  : <span className="sched-row__reason">{reasonLabel(row)}</span>}
+              </div>
+              <div className="sched-row__range num">{rowText[i].range}</div>
+            </div>
+            <div className="sched-row__actions">
+              {row.cancelledDate
+                ? <Button size="sm" disabled={busy} onClick={() => void act(() => onCreateOverride(
+                  { kind: 'force', start: row.window.start, end: row.window.end }, row.override?.id))}>{t('schedule.restore')}</Button>
+                : <>
+                  <IconButton icon="edit" size="sm" label={t('schedule.edit')} disabled={busy}
+                    aria-haspopup="dialog" onClick={() => edit(row)} />
+                  <IconButton icon="trash" size="sm" variant="danger" label={t('schedule.delete')} disabled={busy}
+                    onClick={() => remove(row)} />
+                  {override && <IconButton icon="pin-off" size="sm" label={t('schedule.unpin')} disabled={busy}
+                    onClick={() => void act(() => onDeleteOverride(override.id))} />}
+                </>}
+            </div>
+          </li>;
+        })}
+      </ul>}
+
+      {activeOverrides.length > 0 && <>
+        <h3 className="sched-sub">{t('schedule.overrides')} <span className="sched-sub__count num">{activeOverrides.length}</span></h3>
+        <ul className="sched-list">
+          {activeOverrides.map((o, i) => <li className="sched-row sched-row--override" key={o.id}>
+            <div className="sched-row__info">
+              <StatusLabel tone={o.kind === 'force' ? 'success' : 'danger'} icon={o.kind === 'force' ? 'bolt' : 'pause'} size="sm">
+                {t(o.kind === 'force' ? 'schedule.forced' : 'schedule.blocked')}
+              </StatusLabel>
+              <div className="sched-row__range num">{overrideText[i].day} · {overrideText[i].range}</div>
+            </div>
+            <div className="sched-row__actions">
+              {o.kind === 'block' && <Button size="sm" disabled={busy}
+                onClick={() => void act(() => onCreateOverride({ kind: 'force', start: o.start, end: o.end }, o.id))}>{t('schedule.restore')}</Button>}
+              <IconButton icon="x" size="sm" variant="danger" label={t('schedule.removeOverride')} disabled={busy}
+                onClick={() => void act(() => onDeleteOverride(o.id))} />
+            </div>
+          </li>)}
+        </ul>
+      </>}
+    </div>
+
+    <div className="sched-foot">
+      <Button icon="plus" disabled={busy} aria-haspopup="dialog" onClick={add}>{t('schedule.addCustom')}</Button>
+      {(rows.length > 0 || activeOverrides.length > 0) && <Button variant="quiet" disabled={busy || refreshing}
+        onClick={() => void act(onCancel)}>{t('schedule.cancelAll')}</Button>}
+      {(paused || (rows.length === 0 && !skipReason)) && <Button variant="primary" className="sched-foot__main"
+        disabled={busy || refreshing} onClick={() => void act(onApply)}>
+        {t(paused ? 'schedule.resumeAutomatic' : 'schedule.optimizeApply')}
+      </Button>}
+    </div>
+
+    <PeriodSheet open={editing !== null} title={t(editing?.add === false ? 'schedule.edit' : 'schedule.addCustom')}
+      initial={editing?.window ?? NO_WINDOW} timezone={timezone} onClose={() => setEditing(null)}
+      onSave={(window) => onCreateOverride({ kind: 'force', ...window, original: editing?.original }, editing?.id)} />
+
+    {tripOpen && !tripActive && <TripSheet timezone={timezone} departure={departure}
+      onClose={() => setTripOpen(false)}
       onSave={async (target, by) => {
         const result = await onTripStart(target, by);
         if (result.ok) setTripOpen(false);
         return result;
       }} />}
-    {editing ? <PeriodEditor key={`${editing.id ?? 'new'}-${editing.window.start}`} initial={editing.window}
-      timezone={timezone} onCancel={() => setEditing(null)}
-      onSave={async (window) => {
-        const result = await onCreateOverride({ kind: 'force', ...window, original: editing.original }, editing.id);
-        if (result.ok) setEditing(null);
-        return result;
-      }} /> : <div className="schedule-footer">
-      <button className="btn-sm" disabled={busy} onClick={() => { setTripOpen(false); add(); }}>{t('schedule.addCustom')}</button>
-      {(rows.length > 0 || activeOverrides.length > 0) && <button className="schedule-cancel-all" disabled={busy || refreshing} onClick={() => void act(onCancel)}>{t('schedule.cancelAll')}</button>}
-      {(paused || (rows.length === 0 && !skipReason)) && <button className="btn-sm primary" disabled={busy || refreshing} onClick={() => void act(onApply)}>{t(paused ? 'schedule.resumeAutomatic' : 'schedule.optimizeApply')}</button>}
-    </div>}
-    {control && applyText && <p className={`profile-status${control.attention ? ' warn' : ''}`} role="status"
-      title={t('apply.writes', { writes: control.writesLastHour, budget: control.writeBudget })}>{applyText}</p>}
-  </section>;
-}
+  </Panel>;
+});
 
-// applyLine says, in one line, what the charger is set to do and whether
-// the last change reached it (status.control from the server).
-function applyLine(c: ProfileStatus, t: ReturnType<typeof useTranslation>['t'], when: (iso: string) => string): string {
-  if (c.attention) return t('apply.attention');
-  if (c.waitingForCar === 'unplugged') return t('apply.carUnplugged');
-  if (c.waitingForCar) return t('apply.waitingCar');
-  const d = c.desired;
-  const state = d.allow
-    ? (d.source === 'force' || !d.allowEnd ? t('apply.chargingNow') : t('apply.chargingUntil', { time: when(d.allowEnd) }))
-    : (d.nextStart ? t('apply.pausedUntil', { time: when(d.nextStart) }) : t('apply.paused'));
-  const retry = c.nextAllowedAt || c.backoffUntil;
-  let apply = '';
-  if (c.noCar) return state;
-  if (!c.inSync) {
-    if (c.lastOp?.outcome === 'refused' && retry) apply = t('apply.refused', { time: when(retry) });
-    else if (c.lastOp?.outcome === 'noReply' && retry) apply = t('apply.timeout', { time: when(retry) });
-    else if (c.deferredWhy === 'budget' && retry) apply = t('apply.rateLimited', { time: when(retry) });
-    else apply = t('apply.sending');
-  } else if (c.lastOp?.outcome === 'accepted') {
-    apply = t('apply.applied', { time: when(c.lastOp.at) });
-  }
-  return apply ? `${state} · ${apply}` : state;
-}
-
-function TripForm({ timezone, departure, onSave, onCancel }: {
+// Mounted only while open, so every opening starts from fresh values.
+function TripSheet({ timezone, departure, onSave, onClose }: {
   timezone: string;
   departure: string;
   onSave: (target: number, readyBy: string) => Promise<MutationResult>;
-  onCancel: () => void;
+  onClose: () => void;
 }) {
   const { t } = useTranslation();
+  const formId = useId();
   const [target, setTarget] = useState('100');
   const [readyBy, setReadyBy] = useState(() => toZonedInput(departure, timezone));
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
   const submit = async () => {
+    if (saving) return;
     setError('');
     const pct = Number(target);
     if (!Number.isFinite(pct) || pct < 50 || pct > 100) { setError(t('trip.invalidTarget')); return; }
@@ -335,18 +315,24 @@ function TripForm({ timezone, departure, onSave, onCancel }: {
     } catch { setError(t('trip.error')); }
     finally { setSaving(false); }
   };
-  return <div className="custom-period-form trip-form">
-    <p className="muted">{t('trip.hint')}</p>
-    <div className="trip-fields">
-      <label><span>{t('trip.target')}</span><input type="number" inputMode="numeric" min={50} max={100} step={5}
-        value={target} onChange={(e) => setTarget(e.target.value)} disabled={saving} /></label>
-      <label><span>{t('trip.readyBy')} ({timezone})</span><input type="datetime-local" step={60}
-        value={readyBy} onChange={(e) => setReadyBy(e.target.value)} disabled={saving} /></label>
-    </div>
-    {error && <div className="custom-period-error" role="alert">{error}</div>}
-    <div className="custom-period-actions">
-      <button className="btn-sm" onClick={onCancel} disabled={saving}>{t('common.cancel')}</button>
-      <button className="btn-sm primary" onClick={submit} disabled={saving || !readyBy}>{t('trip.start')}</button>
-    </div>
-  </div>;
+  // Closing mid-save would hide a failure, so Esc and the close button wait for the result.
+  const close = () => { if (!saving) onClose(); };
+  return <Sheet open onClose={close} title={t('trip.button')} size="full" dismissible={!saving}
+    footer={<>
+      <Button onClick={onClose} disabled={saving}>{t('common.cancel')}</Button>
+      <Button variant="primary" type="submit" form={formId} busy={saving} disabled={!readyBy}>{t('trip.start')}</Button>
+    </>}>
+    <form id={formId} className="sched-form" noValidate onSubmit={(e) => { e.preventDefault(); void submit(); }}>
+      <p className="sched-form__help">{t('trip.hint')}</p>
+      <Field label={t('trip.target')} layout="stack">
+        {(a11y) => <input {...a11y} type="number" inputMode="numeric" min={50} max={100} step={5} data-autofocus
+          value={target} onChange={(e) => setTarget(e.target.value)} disabled={saving} />}
+      </Field>
+      <Field label={`${t('trip.readyBy')} (${timezone})`} layout="stack">
+        {(a11y) => <input {...a11y} type="datetime-local" step={60}
+          value={readyBy} onChange={(e) => setReadyBy(e.target.value)} disabled={saving} />}
+      </Field>
+      <p className="sched-form__error" role="alert">{error}</p>
+    </form>
+  </Sheet>;
 }

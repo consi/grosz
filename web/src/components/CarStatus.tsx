@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState } from 'react';
+import { memo, useEffect, useRef, useState } from 'react';
 import { useTranslation } from '../i18n';
+import { IconButton, Panel, Stat, StatGroup, StatusLabel, type Tone } from '../ui';
 import { CameraPreview } from './CameraPreview';
 
 const SOC_MIN = 30;
@@ -35,37 +36,40 @@ function clampLimit(v: number): number {
   return Math.min(SOC_MAX, Math.max(SOC_MIN, n));
 }
 
-function socBarColor(soc: number, minSoc: number, safeSoc: number): string {
-  if (minSoc > 0 && soc < minSoc) return 'var(--danger)';
-  if (safeSoc > 0 && soc >= safeSoc) return 'var(--primary)';
-  return 'var(--warning)';
+function socTone(soc: number, minSoc: number, safeSoc: number): Tone {
+  if (minSoc > 0 && soc < minSoc) return 'danger';
+  if (safeSoc > 0 && soc >= safeSoc) return 'success';
+  return 'warning';
 }
 
 function near(a: number, b: number): boolean {
   return Math.abs(a - b) < 0.01;
 }
 
-export function CarStatus({ soc, minSoc, safeSoc, socTarget, batteryAutonomy, chargingStatus, plugStatus, chargingRemainingTime, vehicleModel, vehiclePicture, mileage, cameraEnabled, onSocTargetChange }: Props) {
-  const { t } = useTranslation();
-  const [imgError, setImgError] = useState(false);
-  const barColor = socBarColor(soc, minSoc, safeSoc);
-  const hasData = soc > 0 || batteryAutonomy > 0;
-  const showImage = vehiclePicture && !imgError;
+const pct = (v: number) => `${Math.min(100, Math.max(0, v))}%`;
 
-  const charging = (() => {
-    if (near(chargingStatus, 1.0)) return { label: t('car.chargingStatusCharging'), color: 'var(--primary)' };
-    if (near(chargingStatus, 0.2)) return { label: t('car.chargingStatusComplete'), color: 'var(--primary)' };
-    if (near(chargingStatus, 0.1)) return { label: t('car.chargingStatusScheduled'), color: 'var(--muted)' };
-    if (near(chargingStatus, 0.3)) return { label: t('car.chargingStatusWaiting'), color: 'var(--warning)' };
-    if (near(chargingStatus, -1.0)) return { label: t('car.chargingStatusError'), color: 'var(--danger)' };
-    if (near(chargingStatus, -1.1)) return { label: t('car.chargingStatusUnavailable'), color: 'var(--muted)' };
-    return { label: t('car.chargingStatusNotCharging'), color: 'var(--muted)' };
+export const CarStatus = memo(function CarStatus({ soc, minSoc, safeSoc, socTarget, batteryAutonomy, chargingStatus, plugStatus, chargingRemainingTime, vehicleModel, vehiclePicture, mileage, cameraEnabled, onSocTargetChange }: Props) {
+  const { t, locale } = useTranslation();
+  // Remember which picture failed, so a new picture URL gets its own chance.
+  const [failedPicture, setFailedPicture] = useState<string | null>(null);
+  const hasData = soc > 0 || batteryAutonomy > 0;
+  const showImage = hasData && !!vehiclePicture && failedPicture !== vehiclePicture;
+  const isCharging = near(chargingStatus, 1.0);
+
+  const charging = ((): { label: string; tone: Tone } => {
+    if (isCharging) return { label: t('car.chargingStatusCharging'), tone: 'success' };
+    if (near(chargingStatus, 0.2)) return { label: t('car.chargingStatusComplete'), tone: 'success' };
+    if (near(chargingStatus, 0.1)) return { label: t('car.chargingStatusScheduled'), tone: 'neutral' };
+    if (near(chargingStatus, 0.3)) return { label: t('car.chargingStatusWaiting'), tone: 'warning' };
+    if (near(chargingStatus, -1.0)) return { label: t('car.chargingStatusError'), tone: 'danger' };
+    if (near(chargingStatus, -1.1)) return { label: t('car.chargingStatusUnavailable'), tone: 'neutral' };
+    return { label: t('car.chargingStatusNotCharging'), tone: 'neutral' };
   })();
 
-  const plug = (() => {
-    if (plugStatus === 1) return { label: t('car.plugStatusPluggedIn'), color: 'var(--primary)' };
-    if (plugStatus === -1) return { label: t('car.plugStatusError'), color: 'var(--danger)' };
-    return { label: t('car.plugStatusUnplugged'), color: 'var(--muted)' };
+  const plug = ((): { label: string; tone: Tone } => {
+    if (plugStatus === 1) return { label: t('car.plugStatusPluggedIn'), tone: 'success' };
+    if (plugStatus === -1) return { label: t('car.plugStatusError'), tone: 'danger' };
+    return { label: t('car.plugStatusUnplugged'), tone: 'neutral' };
   })();
 
   const remaining = (() => {
@@ -76,68 +80,82 @@ export function CarStatus({ soc, minSoc, safeSoc, socTarget, batteryAutonomy, ch
     return m > 0 ? t('car.remainingHourMin', { h, m }) : t('car.remainingHour', { h });
   })();
 
+  const socText = soc.toFixed(0);
+  const title = (
+    <span className="veh-title">
+      {showImage && (
+        <img className="veh-thumb" src={vehiclePicture} alt="" onError={() => setFailedPicture(vehiclePicture ?? null)} />
+      )}
+      <span className="veh-title__text">{(hasData && vehicleModel) || t('car.heading')}</span>
+    </span>
+  );
+  const aside = hasData
+    ? <span className="veh-soc">{socText}<span className="veh-soc__unit">%</span></span>
+    : undefined;
+
   return (
-    <section className={`card car-status-card ${cameraEnabled ? 'has-camera' : ''}`}>
-      <div className="card-head">
-        <h2>{t('car.heading')}</h2>
-        {hasData && <span className="card-aside car-soc num">{soc.toFixed(0)}%</span>}
-      </div>
-
-      <div className="soc-bar-container" role="meter" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(soc)} aria-valuetext={`${soc.toFixed(0)}%`} aria-label="SoC">
-        <div className="soc-bar" style={{ width: `${Math.min(100, Math.max(0, soc))}%`, background: barColor }} />
-        {minSoc > 0 && <div className="soc-threshold soc-min" style={{ left: `${minSoc}%` }} title={t('car.minSoc', { value: minSoc })} />}
-        {safeSoc > 0 && <div className="soc-threshold soc-skip" style={{ left: `${safeSoc}%` }} title={t('car.safeSoc', { value: safeSoc })} />}
-      </div>
-
-      <div className="car-body">
-        {cameraEnabled && <CameraPreview />}
-        <div className="car-info">
-          {hasData ? (
-            <div className={`car-status-layout ${showImage ? '' : 'no-image'}`}>
-              {showImage && (
-                <div className="car-image-section">
-                  <img
-                    className="car-image"
-                    src={vehiclePicture}
-                    alt={vehicleModel || 'Vehicle'}
-                    onError={() => setImgError(true)}
-                  />
-                  {vehicleModel && <span className="car-model-name">{vehicleModel}</span>}
-                </div>
+    <Panel className="veh-panel" title={title} aside={aside}>
+      {hasData && (
+        <div className="veh-gauge">
+          <div
+            className="veh-meter"
+            role="meter"
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-valuenow={Math.round(soc)}
+            aria-valuetext={`${socText}%`}
+            aria-label="SoC"
+          >
+            <div className={`veh-meter__fill tone-${socTone(soc, minSoc, safeSoc)}`} style={{ width: pct(soc) }} />
+            {minSoc > 0 && <span className="veh-meter__tick veh-meter__tick--min" style={{ left: pct(minSoc) }} />}
+            {safeSoc > 0 && <span className="veh-meter__tick veh-meter__tick--safe" style={{ left: pct(safeSoc) }} />}
+          </div>
+          {(minSoc > 0 || safeSoc > 0) && (
+            <ul className="veh-legend">
+              {minSoc > 0 && (
+                <li className="veh-legend__item">
+                  <span className="veh-legend__swatch veh-legend__swatch--min" aria-hidden="true" />
+                  {t('car.minSoc', { value: minSoc })}
+                </li>
               )}
-              <dl className="stat-list car-details">
-                {/* The model is named under the picture; this row stands in
-                    wherever the picture is not shown. */}
-                {vehicleModel && (
-                  <div className={showImage ? 'car-vehicle-row with-image' : 'car-vehicle-row'}>
-                    <dt>{t('car.vehicle')}</dt><dd>{vehicleModel}</dd>
-                  </div>
-                )}
-                <div><dt>{t('car.range')}</dt><dd className="num">{batteryAutonomy} km</dd></div>
-                {mileage != null && mileage > 0 && (
-                  <div><dt>{t('car.mileage')}</dt><dd className="num">{Math.round(mileage).toLocaleString()} km</dd></div>
-                )}
-                <div><dt>{t('car.charging')}</dt><dd style={{ color: charging.color }}>{charging.label}</dd></div>
-                <div><dt>{t('car.plug')}</dt><dd style={{ color: plug.color }}>{plug.label}</dd></div>
-                {near(chargingStatus, 1.0) && remaining && (
-                  <div><dt>{t('car.remaining')}</dt><dd className="num">{remaining}</dd></div>
-                )}
-              </dl>
-            </div>
+              {safeSoc > 0 && (
+                <li className="veh-legend__item">
+                  <span className="veh-legend__swatch veh-legend__swatch--safe" aria-hidden="true" />
+                  {t('car.safeSoc', { value: safeSoc })}
+                </li>
+              )}
+            </ul>
+          )}
+        </div>
+      )}
+
+      <div className="veh-body">
+        <div className="veh-info">
+          {hasData ? (
+            <StatGroup className="veh-stats">
+              <Stat label={t('car.range')} value={batteryAutonomy} unit="km" />
+              {mileage != null && mileage > 0 && (
+                <Stat label={t('car.mileage')} value={Math.round(mileage).toLocaleString(locale)} unit="km" />
+              )}
+              <Stat label={t('car.charging')} value={<StatusLabel tone={charging.tone} size="sm">{charging.label}</StatusLabel>} />
+              <Stat label={t('car.plug')} value={<StatusLabel tone={plug.tone} size="sm">{plug.label}</StatusLabel>} />
+              {isCharging && remaining && <Stat label={t('car.remaining')} value={remaining} />}
+            </StatGroup>
           ) : (
-            <p className="muted empty">{t('car.noData')}</p>
+            <p className="veh-empty">{t('car.noData')}</p>
           )}
 
           {hasData && <SocLimitControl socTarget={socTarget} onChange={onSocTargetChange} />}
         </div>
+        {cameraEnabled && <CameraPreview />}
       </div>
-    </section>
+    </Panel>
   );
-}
+});
 
-// SocLimitControl is the +/- charge-limit stepper pinned to the bottom of the
-// Car Status card. It edits locally for instant feedback and debounces the write
-// to the car (via onChange) so rapid taps coalesce into a single API call.
+// SocLimitControl is the +/- charge-limit stepper of the Car panel. It edits
+// locally for instant feedback and debounces the write to the car (via
+// onChange) so rapid taps coalesce into a single API call.
 function SocLimitControl({ socTarget, onChange }: { socTarget: number; onChange: (target: number) => Promise<boolean> }) {
   const { t } = useTranslation();
   const [text, setText] = useState<string>(() => String(clampLimit(socTarget)));
@@ -210,25 +228,22 @@ function SocLimitControl({ socTarget, onChange }: { socTarget: number; onChange:
     if (saveState === 'error') return t('car.chargeLimitError');
     return '';
   })();
+  const value = parseInt(text, 10);
 
   return (
-    <div className="soc-limit-control">
-      <div className="soc-limit-label">
-        <span className="muted">{t('car.chargeLimit')}</span>
-        {hint && <span className={`soc-limit-hint ${saveState === 'error' ? 'error' : ''}`}>{hint}</span>}
-      </div>
-      <div className="soc-limit-stepper">
-        <button
-          type="button"
-          className="soc-limit-btn"
-          aria-label={`-${SOC_STEP}%`}
+    <div className="veh-limit">
+      <span className="veh-limit__label">{t('car.chargeLimit')}</span>
+      <div className="veh-limit__stepper">
+        <IconButton
+          icon="minus"
+          variant="default"
+          label={`-${SOC_STEP}%`}
           onClick={() => step(-SOC_STEP)}
-          disabled={parseInt(text, 10) <= SOC_MIN}
-        >
-          −
-        </button>
-        <div className="soc-limit-value">
+          disabled={value <= SOC_MIN}
+        />
+        <span className="veh-limit__value">
           <input
+            className="veh-limit__input"
             type="number"
             inputMode="numeric"
             aria-label={t('car.chargeLimit')}
@@ -239,18 +254,17 @@ function SocLimitControl({ socTarget, onChange }: { socTarget: number; onChange:
             onChange={(e) => onInput(e.target.value)}
             onBlur={onBlur}
           />
-          <span className="soc-limit-unit">%</span>
-        </div>
-        <button
-          type="button"
-          className="soc-limit-btn"
-          aria-label={`+${SOC_STEP}%`}
+          <span className="veh-limit__unit" aria-hidden="true">%</span>
+        </span>
+        <IconButton
+          icon="plus"
+          variant="default"
+          label={`+${SOC_STEP}%`}
           onClick={() => step(SOC_STEP)}
-          disabled={parseInt(text, 10) >= SOC_MAX}
-        >
-          +
-        </button>
+          disabled={value >= SOC_MAX}
+        />
       </div>
+      <p className={saveState === 'error' ? 'veh-limit__hint is-error' : 'veh-limit__hint'} role="status">{hint}</p>
     </div>
   );
 }

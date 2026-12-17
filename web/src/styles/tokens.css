@@ -1,0 +1,168 @@
+/* Design tokens. Every colour is defined once with light-dark(); the scheme
+   follows the system and can be forced with data-theme on <html>. */
+:root {
+  color-scheme: light dark;
+
+  /* Type */
+  --font-sans: system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace;
+  --fs-2xs: 0.6875rem; /* 11px: the floor */
+  --fs-xs: 0.75rem;    /* 12px */
+  --fs-sm: 0.8125rem;  /* 13px */
+  --fs-md: 0.875rem;   /* 14px */
+  --fs-lg: 1rem;       /* 16px */
+  --fs-xl: 1.25rem;    /* 20px */
+  --fs-2xl: 1.5rem;    /* 24px */
+  --fs-3xl: 2rem;      /* 32px */
+
+  /* Space */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
+  --space-10: 40px;
+  --space-12: 48px;
+  --gap: 12px;
+  --panel-pad: 14px;
+  --gutter: max(16px, env(safe-area-inset-left), env(safe-area-inset-right));
+
+  /* Shape and size */
+  --radius-1: 4px;
+  --radius-2: 8px;
+  --control-h: 32px;
+  --control-h-sm: 28px;
+  --sidebar-w: 170px;
+  --tabbar-h: 56px;
+  --content-max: 1440px;
+  --measure: 640px;
+
+  /* Stacking (dialogs use the top layer) */
+  --z-sticky: 10;
+  --z-nav: 100;
+
+  /* Motion */
+  --dur-1: 120ms;
+  --dur-2: 200ms;
+  --ease: cubic-bezier(0.2, 0, 0, 1);
+
+  /* Surfaces and ink */
+  --bg: light-dark(#f4f3ef, #121211);
+  --surface: light-dark(#ffffff, #1b1b19);
+  --sunken: light-dark(#eae8e2, #0b0b0a);
+  --overlay: light-dark(#ffffff, #232321);
+  --border: light-dark(#dcd9d1, #2c2c29);
+  --border-strong: light-dark(#847f77, #75736c);
+  --text: light-dark(#1b1a17, #ecebe6);
+  --text-2: light-dark(#4f4c46, #b5b3ab);
+  --text-3: light-dark(#625f58, #9d9b93);
+
+  /* Actions are ink; hue is reserved for status and chart data */
+  --action: light-dark(#1b1a17, #ecebe6);
+  --action-hover: light-dark(#3b3a37, #d2d1cc);
+  --on-action: light-dark(#ffffff, #121211);
+  --focus: light-dark(#1f5fd6, #74a9ff);
+  --brand: light-dark(#19693a, #62c986);
+  --state-hover: color-mix(in srgb, var(--text) 6%, transparent);
+  --state-press: color-mix(in srgb, var(--text) 10%, transparent);
+
+  /* Status tones: foreground for icons and text, background for notices */
+  --neutral-fg: light-dark(#4f4c46, #b5b3ab);
+  --neutral-bg: light-dark(#eae8e2, #262623);
+  --info-fg: light-dark(#1b58a8, #82b4f7);
+  --info-bg: light-dark(#e2ecf9, #15273f);
+  --success-fg: light-dark(#19693a, #62c986);
+  --success-bg: light-dark(#dff0e3, #122e1d);
+  --warning-fg: light-dark(#8a4a00, #eeb04e);
+  --warning-bg: light-dark(#f7e9cc, #35270d);
+  --danger-fg: light-dark(#b0281f, #ff867b);
+  --danger-bg: light-dark(#fae2df, #3c1916);
+
+  /* Overlays */
+  --backdrop: light-dark(rgb(27 26 23 / 0.45), rgb(0 0 0 / 0.6));
+  --shadow-overlay: 0 12px 32px light-dark(rgb(27 26 23 / 0.18), rgb(0 0 0 / 0.6));
+  --statusbar: light-dark(#1b1a17, #121211);
+
+  /* Chart data */
+  --price-low: light-dark(#258f4e, #41c178);
+  --price-mid: light-dark(#c99700, #e8bd3d);
+  --price-high: light-dark(#cf3f34, #f0695d);
+  --series-usage: light-dark(#2a78d6, #3987e5);
+  --chart-grid: var(--border);
+  --chart-axis: light-dark(#bdb9af, #3f3e3a);
+  --chart-band: color-mix(in srgb, var(--text) 7%, transparent);
+  --chart-now: var(--text);
+
+  /* JSON syntax */
+  --tok-key: var(--info-fg);
+  --tok-string: var(--success-fg);
+  --tok-number: var(--warning-fg);
+  --tok-bool: light-dark(#6a3fb0, #c3a5f7);
+  --tok-null: var(--text-3);
+}
+
+:root[data-theme='light'] { color-scheme: light; }
+:root[data-theme='dark'] { color-scheme: dark; }
+
+/* Touch: bigger targets and text. Width never changes target size. */
+@media (pointer: coarse) {
+  :root {
+    --control-h: 44px;
+    --control-h-sm: 44px;
+    --fs-sm: 0.875rem;
+    --fs-md: 0.9375rem;
+  }
+}
+
+@media (max-width: 699.98px) {
+  :root {
+    --gutter: max(12px, env(safe-area-inset-left), env(safe-area-inset-right));
+    --gap: 10px;
+    --panel-pad: 12px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --dur-1: 0s;
+    --dur-2: 0s;
+  }
+}
+
+/* Transitional aliases for screens not yet rebuilt. Deleted with legacy.css. */
+:root {
+  --surface-2: var(--sunken);
+  --surface-3: color-mix(in srgb, var(--text) 10%, var(--surface));
+  --primary: var(--success-fg);
+  --accent: var(--info-fg);
+  --danger: var(--danger-fg);
+  --warning: var(--warning-fg);
+  --violet: var(--text-2);
+  --on-color: var(--on-action);
+  --muted: var(--text-3);
+  --text-secondary: var(--text-2);
+  --text-tertiary: var(--text-3);
+  --radius-xs: var(--radius-1);
+  --radius-sm: var(--radius-1);
+  --radius-md: var(--radius-1);
+  --radius-lg: var(--radius-2);
+  --radius-pill: var(--radius-1);
+  --card-pad: var(--panel-pad);
+  --maxw: var(--content-max);
+  --header-h: 48px;
+  --shadow-pop: var(--shadow-overlay);
+  --scrim: var(--backdrop);
+  --st-charging: var(--success-fg);
+  --st-ready: var(--info-fg);
+  --st-paused: var(--warning-fg);
+  --st-idle: var(--text-3);
+  --st-error: var(--danger-fg);
+  --st-offline: var(--text-3);
+  --term-bg: var(--sunken);
+  --term-line: var(--border);
+  --z-header: var(--z-nav);
+  --z-tabbar: var(--z-nav);
+  --z-banner: 300;
+}

@@ -1,0 +1,29 @@
+/* Sign-in: a centred column, no card. The page wrapper (.login) lives in shell.css. */
+.signin {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  width: 100%;
+  max-width: 320px;
+}
+.signin-head { display: grid; gap: var(--space-1); margin-bottom: var(--space-4); text-align: center; }
+.signin-mark { font-size: var(--fs-3xl); font-weight: 600; letter-spacing: -0.02em; color: var(--brand); }
+.signin-sub { font-size: var(--fs-sm); color: var(--text-3); }
+.signin .field__control > input { min-height: max(var(--control-h), 40px); }
+.signin-error {
+  min-height: calc(var(--fs-sm) * 1.4);
+  margin: calc(-1 * var(--space-2)) 0;
+  font-size: var(--fs-sm);
+  line-height: 1.4;
+  text-align: center;
+  color: var(--danger-fg);
+}
+.signin .btn--block { min-height: max(var(--control-h), 40px); font-size: var(--fs-md); }
+.signin-or {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  font-size: var(--fs-xs);
+  color: var(--text-3);
+}
+.signin-or::before, .signin-or::after { content: ''; flex: 1; height: 1px; background: var(--border); }

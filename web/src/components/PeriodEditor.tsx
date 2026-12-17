@@ -1,19 +1,25 @@
 import { useState } from 'react';
 import { useTranslation } from '../i18n';
+import { Field } from '../ui';
 import { fromZonedInput, toZonedInput, type ChargingWindow, type MutationResult } from '../utils/schedule';
 
-export function PeriodEditor({ initial, timezone, onSave, onCancel }: {
+export interface PeriodEditorProps {
   initial: ChargingWindow;
   timezone: string;
   onSave: (window: ChargingWindow) => Promise<MutationResult>;
-  onCancel: () => void;
-}) {
+  formId: string;
+}
+
+// Form body only: the caller renders the Save / Cancel buttons (Save is a
+// submit button bound to `formId`).
+export function PeriodEditor({ initial, timezone, onSave, formId }: PeriodEditorProps) {
   const { t } = useTranslation();
   const [start, setStart] = useState(() => toZonedInput(initial.start, timezone));
   const [end, setEnd] = useState(() => toZonedInput(initial.end, timezone));
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
   const submit = async () => {
+    if (saving) return;
     setError('');
     let window: ChargingWindow;
     try {
@@ -27,14 +33,17 @@ export function PeriodEditor({ initial, timezone, onSave, onCancel }: {
     } catch { setError(t('schedule.overrideError')); }
     finally { setSaving(false); }
   };
-  return <div className="custom-period-form">
-    <label><span>{t('schedule.start')} ({timezone})</span><input type="datetime-local" value={start} onChange={(e) => setStart(e.target.value)} step={60} disabled={saving} /></label>
-    <label><span>{t('schedule.end')} ({timezone})</span><input type="datetime-local" value={end} onChange={(e) => setEnd(e.target.value)} step={60} disabled={saving} /></label>
-    <p className="muted">{t('schedule.maxPower')} {t('schedule.debounce')}</p>
-    {error && <div className="custom-period-error" role="alert">{error}</div>}
-    <div className="custom-period-actions">
-      <button className="btn-sm" onClick={onCancel} disabled={saving}>{t('common.cancel')}</button>
-      <button className="btn-sm primary" onClick={submit} disabled={saving || !start || !end}>{t('schedule.save')}</button>
-    </div>
-  </div>;
+  return <form id={formId} className="sched-form" noValidate
+    onSubmit={(e) => { e.preventDefault(); void submit(); }}>
+    <Field label={`${t('schedule.start')} (${timezone})`} layout="stack">
+      {(a11y) => <input {...a11y} type="datetime-local" step={60} value={start} data-autofocus
+        onChange={(e) => setStart(e.target.value)} disabled={saving} required />}
+    </Field>
+    <Field label={`${t('schedule.end')} (${timezone})`} layout="stack">
+      {(a11y) => <input {...a11y} type="datetime-local" step={60} value={end}
+        onChange={(e) => setEnd(e.target.value)} disabled={saving} required />}
+    </Field>
+    <p className="sched-form__help">{t('schedule.maxPower')} {t('schedule.debounce')}</p>
+    <p className="sched-form__error" role="alert">{error}</p>
+  </form>;
 }

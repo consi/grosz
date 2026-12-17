@@ -1,0 +1,47 @@
+/* Dashboard grid. Sized by the page container, so the sidebar does not matter.
+   Phone: one column. Medium: status and car beside the schedule, chart and grid below.
+   Wide: status over schedule on the left, the chart wide on the right, car and grid under it. */
+.board {
+  display: grid;
+  flex: 1 1 auto;
+  gap: var(--gap);
+  min-height: 0;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-areas: 'status' 'car' 'schedule' 'prices' 'grid';
+}
+.board > * { min-width: 0; }
+.board > * > .panel { display: flex; flex-direction: column; height: 100%; }
+.board__status { grid-area: status; }
+.board__schedule { grid-area: schedule; }
+.board__prices { grid-area: prices; }
+.board__car { grid-area: car; }
+.board__grid { grid-area: grid; }
+
+@container main (min-width: 700px) {
+  .board {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-areas:
+      'status schedule'
+      'car    schedule'
+      'prices prices'
+      'grid   grid';
+  }
+}
+
+@container main (min-width: 1220px) {
+  .board {
+    grid-template-columns: clamp(340px, 26%, 420px) minmax(0, 1fr) clamp(300px, 24%, 400px);
+    grid-template-rows: auto 1fr auto;
+    grid-template-areas:
+      'status   prices prices'
+      'schedule prices prices'
+      'schedule car    grid';
+  }
+}
+
+/* On a wide window the dashboard fills at least one screen and the chart takes
+   the spare height. It is a minimum, never a fixed height: when content needs
+   more room the rows grow and the page scrolls, so panels can never overlap. */
+@container main (min-width: 1220px) {
+  .board { min-height: calc(100dvh - 2 * var(--gap)); }
+}

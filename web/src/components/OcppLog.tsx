@@ -1,5 +1,10 @@
-import { useState, useEffect, useCallback } from 'react';
+import { memo, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from '../i18n';
+import { Button, Icon, JsonView } from '../ui';
+import { apiFetch } from '../utils/api';
+import { DASH, prettyJson } from '../utils/format';
+import { fmtDayTime } from '../utils/time';
+import { LogView } from './LogView';
 
 interface OcppEvent {
   id: number;
@@ -12,144 +17,100 @@ interface OcppEvent {
 
 const PAGE_SIZE = 100;
 
-export function OcppLog({ refreshKey, timezone }: { refreshKey?: number; timezone: string }) {
+export const OcppLog = memo(function OcppLog({ refreshKey, timezone, onOpenConsole }: {
+  refreshKey?: number;
+  timezone: string;
+  onOpenConsole: () => void;
+}) {
   const { t, locale } = useTranslation();
   const [events, setEvents] = useState<OcppEvent[]>([]);
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(0);
   const [filter, setFilter] = useState('');
   const [actions, setActions] = useState<string[]>([]);
-  const [expandedId, setExpandedId] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState(false);
+  const [tick, setTick] = useState(0);
 
-  const fetchPage = useCallback(async (p: number, action: string) => {
-    try {
-      const params = new URLSearchParams({ n: String(PAGE_SIZE), offset: String(p * PAGE_SIZE) });
-      if (action) params.set('action', action);
-      const resp = await fetch(`/api/events?${params}`);
-      if (!resp.ok) return;
-      const data = await resp.json();
-      setEvents(data.events || []);
-      setTotal(data.total || 0);
-    } catch { /* ignore */ }
-    setLoading(false);
-  }, []);
-
-  // Fetch actions list once
+  // The filter lists the actions seen in the most recent 500 events, fetched once.
   useEffect(() => {
-    fetch('/api/events?n=500')
-      .then((r) => r.json())
+    let cancelled = false;
+    apiFetch('/api/events?n=500')
+      .then((r) => (r.ok ? r.json() : null))
       .then((data) => {
+        if (cancelled || !data) return;
         const evts: OcppEvent[] = data.events || [];
-        const acts = [...new Set(evts.map((e) => e.action))].sort();
-        setActions(acts);
+        setActions([...new Set(evts.map((e) => e.action))].sort());
       })
       .catch(() => {});
+    return () => { cancelled = true; };
   }, []);
 
   useEffect(() => {
-    const timer = window.setTimeout(() => void fetchPage(page, filter), 0);
-    return () => window.clearTimeout(timer);
-  }, [page, filter, fetchPage, refreshKey]);
+    let cancelled = false;
+    const timer = window.setTimeout(async () => {
+      setLoading(true);
+      try {
+        const params = new URLSearchParams({ n: String(PAGE_SIZE), offset: String(page * PAGE_SIZE) });
+        if (filter) params.set('action', filter);
+        const resp = await apiFetch(`/api/events?${params}`);
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+        const data = await resp.json();
+        if (!cancelled) {
+          setEvents(data.events || []);
+          setTotal(data.total || 0);
+          setError(false);
+        }
+      } catch {
+        if (!cancelled) setError(true);
+      }
+      if (!cancelled) setLoading(false);
+    }, 0);
+    return () => { cancelled = true; window.clearTimeout(timer); };
+  }, [page, filter, refreshKey, tick]);
 
-  const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
+  const manyBoxes = useMemo(() => new Set(events.map((e) => e.chargeBox)).size > 1, [events]);
+
+  const renderRow = (ev: OcppEvent) => <>
+    <span className="lg-time num">{fmtDayTime(ev.timestamp, locale, timezone)}</span>
+    <span className="lg-dir">
+      {ev.direction === 'recv'
+        ? <Icon name="arrow-down" size={16} label={t('console.received')} />
+        : <Icon name="arrow-up" size={16} label={t('console.sent')} />}
+    </span>
+    <span className="lg-action">{ev.action}</span>
+    {manyBoxes && <span className="lg-cp muted">{ev.chargeBox}</span>}
+  </>;
+
+  const renderDetail = (ev: OcppEvent) => {
+    const text = prettyJson(ev.payload);
+    return text ? <JsonView value={ev.payload} text={text} /> : <p className="muted">{DASH}</p>;
+  };
 
   return (
-    <div className="card">
-      <div className="log-header">
-        <h2>{t('ocppLog.heading')}</h2>
-        <div className="log-controls">
-          <span className="log-count muted">{t('common.events', { count: total })}</span>
-          <select
-            className="log-filter"
-            value={filter}
-            onChange={(e) => { setLoading(true); setFilter(e.target.value); setPage(0); }}
-          >
-            <option value="">{t('ocppLog.allActions')}</option>
-            {actions.map((a) => (
-              <option key={a} value={a}>{a}</option>
-            ))}
-          </select>
-        </div>
-      </div>
-
-      {loading && !events.length ? (
-        <div className="log-empty"><p className="muted">{t('common.loading')}</p></div>
-      ) : !events.length ? (
-        <div className="log-empty">
-          <p className="muted">{t('ocppLog.noEvents')}</p>
-          <p className="muted" style={{ fontSize: '0.75rem' }}>{t('ocppLog.noEventsHint')}</p>
-        </div>
-      ) : (
-        <>
-          <div className="log-list">
-            {events.map((ev) => (
-              <div
-                key={ev.id}
-                className={`log-row ${expandedId === ev.id ? 'expanded' : ''}`}
-                onClick={() => setExpandedId(expandedId === ev.id ? null : ev.id)}
-              >
-                <span className="log-time">
-                  {formatTime(ev.timestamp, timezone, locale)}
-                </span>
-                <span className={`log-dir ${ev.direction}`}>
-                  {ev.direction === 'recv' ? '\u2193' : '\u2191'}
-                </span>
-                <span className="log-action">{ev.action}</span>
-                <span className="log-cp muted">{ev.chargeBox}</span>
-
-                {expandedId === ev.id && (
-                  <pre className="log-payload">{formatPayload(ev.payload)}</pre>
-                )}
-              </div>
-            ))}
-          </div>
-
-          {totalPages > 1 && (
-            <div className="log-pagination">
-              <button
-                className="btn-page"
-                disabled={page === 0}
-                onClick={() => { setLoading(true); setPage(page - 1); }}
-              >
-                {t('common.previous')}
-              </button>
-              <span className="muted">
-                {t('common.page', { page: page + 1, total: totalPages })}
-              </span>
-              <button
-                className="btn-page"
-                disabled={page >= totalPages - 1}
-                onClick={() => { setLoading(true); setPage(page + 1); }}
-              >
-                {t('common.next')}
-              </button>
-            </div>
-          )}
-        </>
-      )}
-    </div>
+    <LogView
+      variant="ocpp"
+      rows={events}
+      total={total}
+      page={page}
+      pages={Math.max(1, Math.ceil(total / PAGE_SIZE))}
+      onPage={setPage}
+      loading={loading}
+      error={error}
+      onRefresh={() => setTick((n) => n + 1)}
+      emptyTitle={t('ocppLog.noEvents')}
+      emptyHint={t('ocppLog.noEventsHint')}
+      rowKey={(ev) => ev.id}
+      renderRow={renderRow}
+      renderDetail={renderDetail}
+      toolbar={
+        <select className="lg-filter" aria-label={t('console.filter')} value={filter}
+          onChange={(e) => { setFilter(e.target.value); setPage(0); }}>
+          <option value="">{t('ocppLog.allActions')}</option>
+          {actions.map((a) => <option key={a} value={a}>{a}</option>)}
+        </select>
+      }
+      actions={<Button icon="terminal" onClick={onOpenConsole}>{t('console.open')}</Button>}
+    />
   );
-}
-
-function formatTime(ts: string, tz: string, locale: string): string {
-  const d = new Date(ts);
-  const date = d.toLocaleDateString(locale, { month: 'short', day: 'numeric', timeZone: tz });
-  const time = d.toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false, timeZone: tz });
-  return `${date} ${time}`;
-}
-
-function formatPayload(payload: unknown): string {
-  if (typeof payload === 'string') {
-    try {
-      return JSON.stringify(JSON.parse(payload), null, 2);
-    } catch {
-      return payload;
-    }
-  }
-  try {
-    return JSON.stringify(payload, null, 2);
-  } catch {
-    return String(payload);
-  }
-}
+});

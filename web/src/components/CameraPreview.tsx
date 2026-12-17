@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { memo, useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type Hls from 'hls.js';
 import { useTranslation } from '../i18n';
+import { Button, IconButton } from '../ui';
 
 const STREAM_URL = '/api/camera/hls/index.m3u8';
 const HLS_MIME = 'application/vnd.apple.mpegurl';
@@ -28,7 +29,7 @@ function prefersNativeHls(video: HTMLVideoElement): boolean {
 // CameraPreview shows the live camera stream restreamed by grosz. The stream
 // is pulled only while the page is visible: the server closes its camera
 // connection a minute after the last viewer went away.
-export function CameraPreview() {
+export const CameraPreview = memo(function CameraPreview() {
   const visible = useSyncExternalStore(subscribeVisibility, () => document.visibilityState === 'visible');
   // Each (re)connect mounts a fresh player; `failures` picks its retry delay.
   const [run, setRun] = useState({ attempt: 0, failures: 0 });
@@ -40,13 +41,13 @@ export function CameraPreview() {
   }, []);
 
   return (
-    <div className="camera-preview" style={{ aspectRatio: aspect }}>
+    <div className="cam-box" style={{ aspectRatio: aspect }}>
       {visible && (
         <Player key={run.attempt} failures={run.failures} onLive={handleLive} onRetry={handleRetry} onAspect={setAspect} />
       )}
     </div>
   );
-}
+});
 
 function Player({ failures, onLive, onRetry, onAspect }: {
   failures: number;
@@ -164,32 +165,26 @@ function Player({ failures, onLive, onRetry, onAspect }: {
 
   return (
     <>
-      <video ref={videoRef} muted playsInline autoPlay aria-label={t('camera.label')} />
+      <video className="cam-video" ref={videoRef} muted playsInline autoPlay aria-label={t('camera.label')} />
       {phase === 'connecting' && (
-        <div className="camera-overlay" role="status">
-          <span className="camera-spinner" aria-hidden="true" />
+        <div className="cam-overlay" role="status">
+          <span className="spinner cam-spinner" aria-hidden="true" />
           <span>{t('camera.connecting')}</span>
         </div>
       )}
       {phase === 'error' && (
-        <div className="camera-overlay" role="status">
+        <div className="cam-overlay" role="status">
           <span>{t('camera.unavailable')}</span>
-          <button type="button" className="btn btn-sm" onClick={() => onRetry(false)}>{t('camera.retry')}</button>
+          <Button size="sm" className="cam-retry" onClick={() => onRetry(false)}>{t('camera.retry')}</Button>
         </div>
       )}
       {phase === 'unsupported' && (
-        <div className="camera-overlay" role="status">
+        <div className="cam-overlay" role="status">
           <span>{t('camera.unsupported')}</span>
         </div>
       )}
       {phase === 'live' && (
-        <>
-          <button type="button" className="camera-fullscreen" onClick={enterFullscreen} aria-label={t('camera.fullscreen')} title={t('camera.fullscreen')}>
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <path d="M8 3H5a2 2 0 0 0-2 2v3M21 8V5a2 2 0 0 0-2-2h-3M3 16v3a2 2 0 0 0 2 2h3M16 21h3a2 2 0 0 0 2-2v-3" />
-            </svg>
-          </button>
-        </>
+        <IconButton className="cam-fs" icon="maximize" label={t('camera.fullscreen')} onClick={enterFullscreen} />
       )}
     </>
   );

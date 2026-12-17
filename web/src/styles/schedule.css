@@ -1,0 +1,100 @@
+/* Schedule panel: totals, quick actions, one scrolling list, pinned footer. */
+
+.sched {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  height: 100%;
+  min-height: 0;
+  container: sched / inline-size;
+}
+.sched > .panel__head { margin-bottom: 0; }
+
+/* "Updating…" keeps its width whether shown or not. */
+.sched-updating { display: inline-grid; font-size: var(--fs-xs); color: var(--text-3); }
+.sched-updating > * { grid-area: 1 / 1; white-space: nowrap; }
+.sched-updating__size { visibility: hidden; }
+
+.sched-totals {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-1) var(--space-3);
+  transition: opacity var(--dur-2) var(--ease);
+}
+.sched-totals[aria-busy='true'] { opacity: 0.55; }
+.sched-totals__energy { font-size: var(--fs-2xl); font-weight: 600; line-height: 1.15; }
+.sched-totals__unit { font-size: var(--fs-sm); font-weight: 400; color: var(--text-3); }
+.sched-totals__cost { font-size: var(--fs-sm); color: var(--text-2); }
+
+.sched-quick { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-2); }
+.sched-quick > .btn { padding-block: 4px; white-space: normal; text-align: center; }
+.sched-quick__two > .btn__label { display: flex; flex-direction: column; align-items: center; gap: 1px; }
+.sched-quick__sub { font-size: var(--fs-2xs); font-weight: 400; line-height: 1.25; color: var(--text-3); }
+@container sched (min-width: 560px) {
+  .sched-quick { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
+
+.sched-error { display: flex; align-items: flex-start; gap: 6px; font-size: var(--fs-sm); color: var(--danger-fg); }
+.sched-error > .icon { margin-top: 1px; }
+
+.sched-line { font-size: var(--fs-sm); }
+.sched-line > .status { align-items: flex-start; }
+
+/* The only part of the panel that scrolls. */
+.sched-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  border-top: 1px solid var(--border);
+}
+.sched-scroll:empty { display: none; }
+
+.sched-list { margin: 0; padding: 0; list-style: none; }
+.sched-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+  padding: var(--space-2) 0;
+}
+.sched-row + .sched-row { border-top: 1px solid var(--border); }
+.sched-row__info { display: grid; gap: 2px; flex: 1 1 auto; min-width: 0; transition: opacity var(--dur-2) var(--ease); }
+.sched-row__meta { display: flex; flex-wrap: wrap; align-items: center; gap: 2px var(--space-2); font-size: var(--fs-xs); }
+.sched-row__date { color: var(--text-2); }
+.sched-row__reason { color: var(--text-3); }
+.sched-row__range { font-size: var(--fs-md); font-weight: 500; }
+.sched-row--override .sched-row__range { font-size: var(--fs-sm); }
+.sched-row__actions { display: flex; flex: none; align-items: center; gap: var(--space-1); }
+.sched-row.is-cancelled .sched-row__info { opacity: 0.55; }
+
+.sched-sub {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  padding: var(--space-3) 0 var(--space-1);
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  color: var(--text-2);
+  border-top: 1px solid var(--border);
+}
+.sched-scroll > .sched-sub:first-child { border-top: 0; }
+.sched-sub__count { font-weight: 400; color: var(--text-3); }
+
+.sched-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  margin-top: auto;
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--border);
+}
+.sched-foot > .btn { white-space: normal; text-align: center; }
+.sched-foot__main { margin-left: auto; }
+
+/* Editors inside sheets */
+.sched-form { display: grid; gap: var(--space-4); }
+.sched-form__help { font-size: var(--fs-xs); line-height: 1.4; color: var(--text-3); max-width: var(--measure); }
+.sched-form__error { min-height: 1.4em; font-size: var(--fs-sm); color: var(--danger-fg); }

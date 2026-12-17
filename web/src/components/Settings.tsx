@@ -1,285 +1,360 @@
-import { useState, useEffect, useRef } from 'react';
+import { memo, useCallback, useEffect, useEffectEvent, useMemo, useRef, useState, type ReactNode } from 'react';
 import { PasskeyManager } from './PasskeyManager';
 import { OcppConsole } from './OcppConsole';
 import { useTranslation, locales } from '../i18n';
-import type { Locale, TranslationKey } from '../i18n';
+import type { Locale } from '../i18n';
 import type { ChargePointInfo, RenaultTfaStatus } from '../types';
+import { Button, ConfirmButton, Field, Icon, PageHeader, StatusLabel, cx } from '../ui';
+import { apiFetch, jsonInit } from '../utils/api';
+import { fmtDayTime } from '../utils/time';
+import { dirtyPanes, findPane, isTranslationKey, PANES, type SettingField } from './settings/schema';
 
-interface SettingGroup {
-  titleKey: TranslationKey;
-  keys: SettingField[];
+const NO_CHARGE_POINTS: ChargePointInfo[] = [];
+
+type Message = { kind: 'ok' | 'err'; text: string };
+
+export interface SettingsProps {
+  refreshKey?: number;
+  locale: Locale;
+  onLocaleChange: (l: Locale) => void;
+  renaultTfaAutoStart?: boolean;
+  onRenaultTfaAutoStartConsumed?: () => void;
+  chargePoints?: ChargePointInfo[];
+  timezone: string;
+  pane: string | null;
+  onPaneChange: (pane: string | null, options?: { replace?: boolean }) => void;
+  onLogout: () => void;
+  onSaved?: (settings: Record<string, string>) => void;
+  versionText: string;
 }
 
-interface SettingField {
-  key: string;
-  labelKey: TranslationKey;
-  type: 'text' | 'number' | 'toggle' | 'select' | 'password' | 'time';
-  options?: string[];
-  helpKey?: TranslationKey;
-  placeholder?: string;
-  min?: number;
-  max?: number;
-  step?: number;
+const isLocale = (value: string | undefined): value is Locale => locales.some((l) => l.code === value);
+
+async function fetchSettings(): Promise<Record<string, string>> {
+  const r = await apiFetch('/api/settings');
+  if (!r.ok) throw new Error(`HTTP ${r.status}`);
+  return r.json();
 }
 
-const timezones: string[] = (() => {
-  try {
-    return Intl.supportedValuesOf('timeZone');
-  } catch {
-    return [
-      'UTC', 'Europe/Warsaw', 'Europe/London', 'Europe/Berlin', 'Europe/Paris',
-      'Europe/Rome', 'Europe/Madrid', 'Europe/Amsterdam', 'Europe/Prague',
-      'Europe/Stockholm', 'Europe/Helsinki', 'Europe/Bucharest', 'Europe/Athens',
-      'America/New_York', 'America/Chicago', 'America/Denver', 'America/Los_Angeles',
-      'Asia/Tokyo', 'Asia/Shanghai', 'Australia/Sydney',
-    ];
-  }
-})();
+function MessageLine({ msg, className }: { msg: Message | null; className: string }) {
+  return <p className={cx(className, msg && (msg.kind === 'err' ? 'tone-danger' : 'tone-success'))} role="status">
+    {msg && <>
+      <Icon name={msg.kind === 'err' ? 'alert' : 'check'} size={16} />
+      <span>{msg.text}</span>
+    </>}
+  </p>;
+}
 
-const groups: SettingGroup[] = [
-  {
-    titleKey: 'settings.display',
-    keys: [
-      { key: 'display.timezone', labelKey: 'settings.timezone', type: 'select', options: timezones },
-    ],
-  },
-  {
-    titleKey: 'settings.userManagement',
-    keys: [
-      { key: 'auth.username', labelKey: 'settings.username', type: 'text' },
-      { key: 'auth.password', labelKey: 'settings.password', type: 'password' },
-      { key: 'auth.session_lifetime_days', labelKey: 'settings.sessionLifetimeDays', type: 'number' },
-    ],
-  },
-  {
-    titleKey: 'settings.ocppServer',
-    keys: [
-      { key: 'ocpp.auth_key', labelKey: 'settings.authKey', type: 'password' },
-    ],
-  },
-  {
-    titleKey: 'settings.charger',
-    keys: [
-      { key: 'zappi.charge_box_id', labelKey: 'settings.chargeBoxId', type: 'text' },
-      { key: 'zappi.charger_name', labelKey: 'settings.displayName', type: 'text' },
-      { key: 'zappi.qr_url', labelKey: 'settings.qrCodeUrl', type: 'text' },
-      { key: 'charger.max_power', labelKey: 'settings.maxPower', type: 'number' },
-      { key: 'charger.min_power', labelKey: 'settings.minPower', type: 'number' },
-      { key: 'charger.phases', labelKey: 'settings.phases', type: 'select', options: ['1', '3'] },
-      { key: 'zappi.id_tag', labelKey: 'settings.idTag', type: 'text' },
-      { key: 'zappi.meter_interval', labelKey: 'settings.meterInterval', type: 'number' },
-      { key: 'charger.status_check_minutes', labelKey: 'settings.statusCheckMinutes', type: 'number' },
-    ],
-  },
-  {
-    titleKey: 'settings.tariff',
-    keys: [
-      { key: 'tariff.pstryk_token', labelKey: 'settings.pstrykToken', type: 'password' },
-    ],
-  },
-  {
-    titleKey: 'settings.abrp',
-    keys: [
-      { key: 'abrp.token', labelKey: 'settings.abrpToken', type: 'password' },
-    ],
-  },
-  {
-    titleKey: 'settings.energyMeter',
-    keys: [
-      { key: 'meter.url', labelKey: 'settings.meterUrl', type: 'text' },
-      { key: 'meter.interval', labelKey: 'settings.pollInterval', type: 'number' },
-    ],
-  },
-  {
-    titleKey: 'settings.vehicle',
-    keys: [
-      { key: 'vehicle.renault_user', labelKey: 'settings.renaultEmail', type: 'text' },
-      { key: 'vehicle.renault_password', labelKey: 'settings.renaultPassword', type: 'password' },
-      { key: 'vehicle.vin', labelKey: 'settings.vin', type: 'text' },
-      { key: 'vehicle.poll_interval', labelKey: 'settings.socPollInterval', type: 'number' },
-      { key: 'vehicle.require_plug_check', labelKey: 'settings.requirePlugCheck', helpKey: 'settings.requirePlugCheckHelp', type: 'toggle' },
-    ],
-  },
-  {
-    titleKey: 'settings.camera',
-    keys: [
-      { key: 'camera.rtsp_url', labelKey: 'settings.cameraUrl', helpKey: 'settings.cameraUrlHelp', type: 'text', placeholder: 'rtsp://192.168.1.50:554/stream1' },
-      { key: 'camera.rtsp_username', labelKey: 'settings.cameraUsername', type: 'text' },
-      { key: 'camera.rtsp_password', labelKey: 'settings.cameraPassword', helpKey: 'settings.cameraPasswordHelp', type: 'password' },
-    ],
-  },
-  {
-    titleKey: 'settings.planning',
-    keys: [
-      { key: 'scheduler.enabled', labelKey: 'settings.enabled', type: 'toggle' },
-      { key: 'scheduler.target_soc', labelKey: 'settings.targetSoc', helpKey: 'settings.targetSocHelp', type: 'number', min: 50, max: 100, step: 5 },
-      { key: 'scheduler.departure_time', labelKey: 'settings.departureTime', helpKey: 'settings.departureTimeHelp', type: 'time' },
-      { key: 'scheduler.safe_soc', labelKey: 'settings.safeSoc', helpKey: 'settings.safeSocHelp', type: 'number', min: 0, max: 100, step: 5 },
-      { key: 'scheduler.min_soc', labelKey: 'settings.minSoc', helpKey: 'settings.minSocHelp', type: 'number', min: 0, max: 100, step: 5 },
-      { key: 'scheduler.max_price', labelKey: 'settings.maxPrice', helpKey: 'settings.maxPriceHelp', type: 'number', min: 0, step: 0.01 },
-      { key: 'scheduler.cheap_fill_price', labelKey: 'settings.cheapFillPrice', helpKey: 'settings.cheapFillPriceHelp', type: 'number', min: 0, step: 0.01 },
-      { key: 'scheduler.cheap_fill_soc', labelKey: 'settings.cheapFillSoc', helpKey: 'settings.cheapFillSocHelp', type: 'number', min: 50, max: 100, step: 5 },
-      { key: 'scheduler.battery_capacity', labelKey: 'settings.batteryCapacity', helpKey: 'settings.batteryCapacityHelp', type: 'number', min: 1, step: 0.1 },
-      { key: 'scheduler.eager_session', labelKey: 'settings.eagerSession', helpKey: 'settings.eagerSessionHelp', type: 'toggle' },
-    ],
-  },
-  {
-    titleKey: 'settings.logging',
-    keys: [
-      { key: 'log.level', labelKey: 'settings.logLevel', type: 'select', options: ['debug', 'info', 'warn', 'error'] },
-    ],
-  },
-];
-
-export function Settings({ refreshKey, locale, onLocaleChange, renaultTfaAutoStart, onRenaultTfaAutoStartConsumed, chargePoints = [], timezone }: {
-  refreshKey?: number; locale: Locale; onLocaleChange: (l: Locale) => void; renaultTfaAutoStart?: boolean; onRenaultTfaAutoStartConsumed?: () => void;
-  chargePoints?: ChargePointInfo[]; timezone: string;
-}) {
+export const Settings = memo(function Settings({
+  refreshKey, locale, onLocaleChange, renaultTfaAutoStart, onRenaultTfaAutoStartConsumed,
+  chargePoints = NO_CHARGE_POINTS, timezone, pane, onPaneChange, onLogout, onSaved, versionText,
+}: SettingsProps) {
   const { t } = useTranslation();
   const [settings, setSettings] = useState<Record<string, string>>({});
   const [dirty, setDirty] = useState<Record<string, string>>({});
   const [saving, setSaving] = useState(false);
-  const [msg, setMsg] = useState('');
-
-  const loadSettings = () => fetch('/api/settings')
-    .then((r) => r.json())
-    .then(setSettings);
+  const [msg, setMsg] = useState<Message | null>(null);
+  const [localeBefore, setLocaleBefore] = useState<Locale | null>(null);
 
   useEffect(() => {
-    void loadSettings();
+    let cancelled = false;
+    fetchSettings().then((s) => { if (!cancelled) setSettings(s); }).catch(() => {});
+    return () => { cancelled = true; };
   }, [refreshKey]);
 
-  const handleChange = (key: string, value: string) => {
-    setDirty((d) => ({ ...d, [key]: value }));
+  // The re-verification notice lands here: the code entry lives on the vehicle pane.
+  // Open it once per request; the flag can stay set (status still loading or
+  // failed), and the user must stay free to switch panes meanwhile.
+  const tfaPaneOpened = useRef(false);
+  useEffect(() => {
+    if (!renaultTfaAutoStart) { tfaPaneOpened.current = false; return; }
+    if (tfaPaneOpened.current) return;
+    tfaPaneOpened.current = true;
+    if (pane !== 'vehicle') onPaneChange('vehicle', { replace: true });
+  }, [renaultTfaAutoStart, pane, onPaneChange]);
+
+  // On narrow pages the list and the pane replace each other, which would drop
+  // keyboard focus on the hidden button: move it to what is now shown.
+  const focusAfterNav = useRef<string | null>(null);
+  useEffect(() => {
+    const target = focusAfterNav.current;
+    focusAfterNav.current = null;
+    if (!target) return;
+    const active = document.activeElement as HTMLElement | null;
+    if (active && active !== document.body && active.getClientRects().length > 0) return;
+    document.getElementById(target)?.focus();
+  }, [pane]);
+  const openFromList = (id: string) => {
+    focusAfterNav.current = `set-pane-title-${id}`;
+    onPaneChange(id);
   };
+  const backToList = () => {
+    focusAfterNav.current = `set-nav-${activeId}`;
+    onPaneChange(null);
+  };
+
+  useEffect(() => {
+    if (msg?.kind !== 'ok') return;
+    const id = window.setTimeout(() => setMsg(null), 4000);
+    return () => window.clearTimeout(id);
+  }, [msg]);
+
+  const openPane = findPane(pane);
+  const activeId = openPane?.id ?? PANES[0].id;
+  const dirtyKeys = useMemo(() => Object.keys(dirty), [dirty]);
+  const dirtySet = useMemo(() => dirtyPanes(dirtyKeys), [dirtyKeys]);
+  const hasDirty = dirtyKeys.length > 0;
+
+  const handleChange = useCallback((key: string, value: string) => {
+    setDirty((d) => ({ ...d, [key]: value }));
+    setMsg(null);
+  }, []);
+
+  const handleLocaleChange = useCallback((_key: string, value: string) => {
+    if (!isLocale(value)) return;
+    setLocaleBefore((prev) => prev ?? locale);
+    onLocaleChange(value);
+    handleChange('display.language', value);
+  }, [locale, onLocaleChange, handleChange]);
 
   const getValue = (key: string) => dirty[key] ?? settings[key] ?? '';
 
+  const handleCancel = () => {
+    if ('display.language' in dirty) {
+      const saved = settings['display.language'];
+      const back = isLocale(saved) ? saved : localeBefore;
+      if (back) onLocaleChange(back);
+    }
+    setDirty({});
+    setLocaleBefore(null);
+    setMsg(null);
+  };
+
   const handleSave = async () => {
-    if (!Object.keys(dirty).length) return;
+    const changes = dirty;
+    if (!Object.keys(changes).length) return;
     setSaving(true);
-    setMsg('');
+    setMsg(null);
     try {
-      const resp = await fetch('/api/settings', {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(dirty),
-      });
+      const resp = await apiFetch('/api/settings', jsonInit('PUT', changes));
       if (resp.ok) {
-        setSettings((s) => ({ ...s, ...dirty }));
-        setDirty({});
-        setMsg(t('settings.saved'));
+        const merged = { ...settings, ...changes };
+        setSettings(merged);
+        // Keep edits made while the request was in flight.
+        setDirty((d) => {
+          const next = { ...d };
+          for (const [k, v] of Object.entries(changes)) if (next[k] === v) delete next[k];
+          return next;
+        });
+        setLocaleBefore(null);
+        setMsg({ kind: 'ok', text: t('settings.saved') });
+        onSaved?.(merged);
         // The server may normalise what it stores (for example it moves
         // credentials out of the camera URL), so show its version.
-        void loadSettings().catch(() => {});
+        fetchSettings().then(setSettings).catch(() => {});
       } else {
         // Validation errors name a translation key for their message.
-        const body = await resp.json().catch(() => null) as { errorKey?: string } | null;
-        const errorKey = body?.errorKey as TranslationKey | undefined;
-        setMsg(errorKey && t(errorKey) !== errorKey ? t(errorKey) : t('settings.saveFailed'));
+        const body = await resp.json().catch(() => null) as { errorKey?: unknown } | null;
+        const errorKey = body?.errorKey;
+        setMsg({ kind: 'err', text: isTranslationKey(errorKey) ? t(errorKey) : t('settings.saveFailed') });
       }
+    } catch {
+      setMsg({ kind: 'err', text: t('settings.saveFailed') });
     } finally {
       setSaving(false);
     }
   };
 
-  const handleLocaleChange = (newLocale: string) => {
-    onLocaleChange(newLocale as Locale);
-    handleChange('display.language', newLocale);
-  };
+  const chargeBoxId = getValue('zappi.charge_box_id');
+  const maintenanceMode = getValue('zappi.maintenance_mode') === 'true';
+  const onMaintenanceModeChange = useCallback((enabled: boolean) => {
+    setSettings((s) => ({ ...s, 'zappi.maintenance_mode': enabled ? 'true' : 'false' }));
+  }, []);
 
-  return (
-    <div className="card settings">
-      <h2>{t('settings.heading')}</h2>
-      <div className="settings-grid">
-      <fieldset>
-        <legend>{t('passkey.heading')}</legend>
-        <PasskeyManager />
-      </fieldset>
-      {groups.map((g, gi) => (
-        <div key={gi}>
-        <fieldset>
-          <legend>{t(g.titleKey)}</legend>
-          {gi === 0 && (
-            <label className="setting-row">
-              <span>{t('settings.language')}</span>
-              <select value={locale} onChange={(e) => handleLocaleChange(e.target.value)}>
-                {locales.map((l) => <option key={l.code} value={l.code}>{l.name}</option>)}
-              </select>
-            </label>
-          )}
-          {g.keys.map(({ key, labelKey, type, options, helpKey, placeholder, min, max, step }) => (
-            <label key={key} className="setting-row">
-              <span>{t(labelKey)}{helpKey && <small className="setting-help">{t(helpKey)}</small>}</span>
-              {type === 'toggle' ? (
-                <input
-                  type="checkbox"
-                  checked={getValue(key) === 'true'}
-                  onChange={(e) => handleChange(key, e.target.checked ? 'true' : 'false')}
-                />
-              ) : type === 'select' ? (
-                <select value={getValue(key)} onChange={(e) => handleChange(key, e.target.value)}>
-                  {options?.map((o) => <option key={o} value={o}>{o}</option>)}
-                </select>
-              ) : (
-                <input
-                  type={type}
-                  min={min}
-                  max={max}
-                  step={step}
-                  inputMode={type === 'number' ? 'decimal' : undefined}
-                  value={getValue(key)}
-                  onChange={(e) => handleChange(key, e.target.value)}
-                  autoComplete={type === 'password' ? 'off' : undefined}
-                  placeholder={type === 'password' ? t('settings.unchanged') : placeholder}
-                  autoCapitalize={placeholder ? 'none' : undefined}
-                  spellCheck={placeholder ? false : undefined}
-                />
-              )}
-              {key === 'display.timezone' && (
-                <button
-                  className="btn-page"
-                  type="button"
-                  onClick={() => handleChange('display.timezone', Intl.DateTimeFormat().resolvedOptions().timeZone)}
-                >
-                  {t('settings.autoDetect')}
-                </button>
-              )}
-            </label>
-          ))}
+  const renderPaneBody = (paneId: string): ReactNode => {
+    const p = PANES.find((x) => x.id === paneId);
+    if (!p) return null;
+    return <>
+      {p.groups.map((g) => (
+        <div key={g.titleKey} className="set-group">
+          {g.titleKey !== p.titleKey && <h3 className="set-group__title">{t(g.titleKey)}</h3>}
+          <div className="set-rows">
+            {g.keys.map((field) => (
+              <SettingRow
+                key={field.key}
+                field={field}
+                value={field.type === 'language' ? locale : getValue(field.key)}
+                onChange={field.type === 'language' ? handleLocaleChange : handleChange}
+              />
+            ))}
+          </div>
           {g.titleKey === 'settings.vehicle' && (
             <RenaultTfaSection
               refreshKey={refreshKey}
               autoStart={renaultTfaAutoStart}
               onAutoStartConsumed={onRenaultTfaAutoStartConsumed}
+              visible={pane === 'vehicle'}
+              timezone={timezone}
             />
           )}
-        </fieldset>
-        {g.titleKey === 'settings.charger' && (
-          <MaintenanceSection
-            cpID={getValue('zappi.charge_box_id')}
-            maintenanceMode={getValue('zappi.maintenance_mode') === 'true'}
-            onMaintenanceModeChange={(enabled) => {
-              setSettings((s) => ({ ...s, 'zappi.maintenance_mode': enabled ? 'true' : 'false' }));
-            }}
-            chargePoints={chargePoints}
-            timezone={timezone}
-          />
-        )}
         </div>
       ))}
+      {p.extra === 'maintenance' && (
+        <MaintenanceSection
+          visible={pane === 'charger'}
+          cpID={chargeBoxId}
+          maintenanceMode={maintenanceMode}
+          onMaintenanceModeChange={onMaintenanceModeChange}
+          chargePoints={chargePoints}
+          timezone={timezone}
+        />
+      )}
+      {p.extra === 'passkeys' && (
+        <div className="set-group">
+          <h3 className="set-group__title">{t('passkey.heading')}</h3>
+          <PasskeyManager />
+        </div>
+      )}
+    </>;
+  };
+
+  return (
+    <div className={cx('set', openPane ? 'set--detail' : 'set--list')}>
+      <PageHeader title={t('settings.heading')} />
+      <div className="set-layout">
+        <div className="set-side">
+          <nav className="set-nav" aria-label={t('settings.heading')}>
+            <ul className="set-nav__list">
+              {PANES.map((p) => (
+                <li key={p.id}>
+                  <button
+                    type="button"
+                    id={`set-nav-${p.id}`}
+                    className="set-nav__item"
+                    aria-current={p.id === activeId ? 'true' : undefined}
+                    aria-controls={`set-pane-${p.id}`}
+                    onClick={() => openFromList(p.id)}
+                  >
+                    <span className="set-nav__label">{t(p.titleKey)}</span>
+                    {dirtySet.has(p.id) && <>
+                      <span className="set-nav__dot" aria-hidden="true" />
+                      <span className="sr-only">{t('settings.unsaved')}</span>
+                    </>}
+                    <span className="set-nav__chev"><Icon name="chevron-right" size={16} /></span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </nav>
+          <div className="set-foot">
+            <button type="button" className="set-nav__item set-logout" onClick={onLogout}>
+              <Icon name="logout" size={20} />
+              <span className="set-nav__label">{t('nav.logout')}</span>
+            </button>
+            {versionText && <p className="set-version">{versionText}</p>}
+          </div>
+        </div>
+        <div className="set-detail">
+          <Button variant="quiet" icon="chevron-left" className="set-back" onClick={backToList}>
+            {t('settings.heading')}
+          </Button>
+          {PANES.map((p) => (
+            <section
+              key={p.id}
+              id={`set-pane-${p.id}`}
+              className="set-pane"
+              hidden={p.id !== activeId}
+              aria-labelledby={`set-pane-title-${p.id}`}
+            >
+              <h2 className="set-pane__title" id={`set-pane-title-${p.id}`} tabIndex={-1}>{t(p.titleKey)}</h2>
+              {renderPaneBody(p.id)}
+            </section>
+          ))}
+        </div>
       </div>
-      <div className="settings-actions">
-        <button className="btn primary" onClick={handleSave} disabled={saving || !Object.keys(dirty).length}>
-          {saving ? t('settings.saving') : t('settings.saveChanges')}
-        </button>
-        {msg && <span className="msg">{msg}</span>}
-      </div>
+      <span className="sr-only" role="status">{msg?.text ?? ''}</span>
+      {(hasDirty || msg) && (
+        <div className="set-bar">
+          <p className={cx('set-bar__msg', msg && (msg.kind === 'err' ? 'tone-danger' : 'tone-success'))} aria-hidden="true">
+            {msg && <Icon name={msg.kind === 'err' ? 'alert' : 'check'} size={16} />}
+            <span>{msg ? msg.text : t('settings.unsaved')}</span>
+          </p>
+          {hasDirty && (
+            <div className="set-bar__actions">
+              <Button onClick={handleCancel} disabled={saving}>{t('common.cancel')}</Button>
+              <Button variant="primary" busy={saving} onClick={() => void handleSave()}>
+                {saving ? t('settings.saving') : t('settings.saveChanges')}
+              </Button>
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
+});
+
+const SettingRow = memo(function SettingRow({ field, value, onChange }: {
+  field: SettingField;
+  value: string;
+  onChange: (key: string, value: string) => void;
+}) {
+  const { t } = useTranslation();
+  const { key, labelKey, type, options, helpKey, placeholder, min, max, step } = field;
+  const help = helpKey ? t(helpKey) : undefined;
+  const set = (v: string) => onChange(key, v);
+
+  return (
+    <Field label={t(labelKey)} help={help} layout="auto" className={cx('set-field', type === 'toggle' && 'set-check')}>
+      {(a11y) => {
+        if (type === 'toggle') {
+          return <input {...a11y} type="checkbox" checked={value === 'true'}
+            onChange={(e) => set(e.target.checked ? 'true' : 'false')} />;
+        }
+        if (type === 'language') {
+          return <select {...a11y} value={value} onChange={(e) => onChange(key, e.target.value)}>
+            {locales.map((l) => <option key={l.code} value={l.code}>{l.name}</option>)}
+          </select>;
+        }
+        if (type === 'select') {
+          return <>
+            <select {...a11y} value={value} onChange={(e) => set(e.target.value)}>
+              {options?.map((o) => <option key={o} value={o}>{o}</option>)}
+            </select>
+            {key === 'display.timezone' && (
+              <Button size="sm" onClick={() => set(Intl.DateTimeFormat().resolvedOptions().timeZone)}>
+                {t('settings.autoDetect')}
+              </Button>
+            )}
+          </>;
+        }
+        return <input
+          {...a11y}
+          type={type}
+          min={min}
+          max={max}
+          step={step}
+          inputMode={type === 'number' ? 'decimal' : undefined}
+          value={value}
+          onChange={(e) => set(e.target.value)}
+          autoComplete={type === 'password' ? 'off' : undefined}
+          placeholder={type === 'password' ? t('settings.unchanged') : placeholder}
+          autoCapitalize={placeholder ? 'none' : undefined}
+          spellCheck={placeholder ? false : undefined}
+        />;
+      }}
+    </Field>
+  );
+});
+
+function SettingAction({ label, children }: { label: string; children: ReactNode }) {
+  return <div className="set-action">
+    <span className="set-action__label">{label}</span>
+    <div className="set-action__control">{children}</div>
+  </div>;
 }
 
-function MaintenanceSection({ cpID, maintenanceMode, onMaintenanceModeChange, chargePoints, timezone }: {
+function MaintenanceSection({ visible, cpID, maintenanceMode, onMaintenanceModeChange, chargePoints, timezone }: {
+  visible: boolean;
   cpID: string;
   maintenanceMode: boolean;
   onMaintenanceModeChange: (enabled: boolean) => void;
@@ -289,174 +364,118 @@ function MaintenanceSection({ cpID, maintenanceMode, onMaintenanceModeChange, ch
   const { t } = useTranslation();
   const [consoleOpen, setConsoleOpen] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
-  const [msg, setMsg] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
-  const [pendingReset, setPendingReset] = useState<'Hard' | 'Soft' | null>(null);
-  const resetTimerRef = useRef<number | null>(null);
+  const [msg, setMsg] = useState<Message | null>(null);
+  // The console's dialog lives in this pane: once the pane is hidden (browser
+  // back, route change) a still-open modal would be invisible yet block the page.
+  if (!visible && consoleOpen) setConsoleOpen(false);
 
   const disabled = !cpID;
+  const closeConsole = useCallback(() => setConsoleOpen(false), []);
 
   const post = async (path: string, body?: unknown): Promise<boolean> => {
     if (!cpID || busy) return false;
     setBusy(path);
     setMsg(null);
     try {
-      const resp = await fetch(`/api/charger/${encodeURIComponent(cpID)}${path}`, {
-        method: 'POST',
-        headers: body ? { 'Content-Type': 'application/json' } : undefined,
-        body: body ? JSON.stringify(body) : undefined,
-      });
+      const resp = await apiFetch(`/api/charger/${encodeURIComponent(cpID)}${path}`, body
+        ? jsonInit('POST', body)
+        : { method: 'POST' });
       if (resp.ok) {
         setMsg({ kind: 'ok', text: t('settings.maintenanceSent') });
         return true;
-      } else {
-        const text = await resp.text();
-        setMsg({ kind: 'err', text: text || t('settings.maintenanceFailed') });
-        return false;
       }
+      const text = await resp.text().catch(() => '');
+      setMsg({ kind: 'err', text: text.trim() || t('settings.maintenanceFailed') });
+      return false;
     } catch (e) {
-      setMsg({ kind: 'err', text: (e as Error).message });
+      setMsg({ kind: 'err', text: (e as Error).message || t('settings.maintenanceFailed') });
       return false;
     } finally {
       setBusy(null);
     }
   };
 
-  const armReset = (type: 'Hard' | 'Soft') => {
-    if (resetTimerRef.current != null) {
-      window.clearTimeout(resetTimerRef.current);
-    }
-    setPendingReset(type);
-    resetTimerRef.current = window.setTimeout(() => {
-      setPendingReset((cur) => (cur === type ? null : cur));
-      resetTimerRef.current = null;
-    }, 5000);
-  };
-
-  const confirmReset = async (type: 'Hard' | 'Soft') => {
-    if (resetTimerRef.current != null) {
-      window.clearTimeout(resetTimerRef.current);
-      resetTimerRef.current = null;
-    }
-    setPendingReset(null);
-    await post('/reset', { type });
-  };
-
-  const handleReset = (type: 'Hard' | 'Soft') => {
-    if (pendingReset === type) {
-      confirmReset(type);
-    } else {
-      armReset(type);
-    }
-  };
-
   const toggleMaintenanceMode = async () => {
     const enabled = !maintenanceMode;
-    if (await post('/maintenance-mode', { enabled })) {
-      onMaintenanceModeChange(enabled);
-    }
+    if (await post('/maintenance-mode', { enabled })) onMaintenanceModeChange(enabled);
   };
 
+  const locked = disabled || busy !== null;
+  const sendingLabel = (path: string, label: string) => (busy === path ? t('settings.maintenanceSending') : label);
+
   return (
-    <fieldset>
-      <legend>{t('settings.maintenance')}</legend>
-      {disabled && <div className="msg">{t('settings.maintenanceNoCharger')}</div>}
-      <div className="maint-grid">
-      <div className="setting-row">
-        <span>{t('settings.maintenanceMode')}</span>
-        <button
-          className={`btn btn-sm ${maintenanceMode ? 'danger' : ''}`}
-          disabled={disabled || busy !== null}
-          onClick={toggleMaintenanceMode}
-        >
-          {busy === '/maintenance-mode'
-            ? t('settings.maintenanceSending')
-            : maintenanceMode
+    <div className="set-group">
+      <h3 className="set-group__title">{t('settings.maintenance')}</h3>
+      {disabled && <p className="set-note">{t('settings.maintenanceNoCharger')}</p>}
+      <div className="set-rows">
+        <SettingAction label={t('settings.maintenanceMode')}>
+          <Button size="sm" variant={maintenanceMode ? 'danger' : 'default'} busy={busy === '/maintenance-mode'}
+            disabled={locked} onClick={() => void toggleMaintenanceMode()}>
+            {sendingLabel('/maintenance-mode', maintenanceMode
               ? t('settings.disableMaintenanceMode')
-              : t('settings.enableMaintenanceMode')}
-        </button>
+              : t('settings.enableMaintenanceMode'))}
+          </Button>
+        </SettingAction>
+        <SettingAction label={t('console.open')}>
+          <Button size="sm" icon="terminal" aria-haspopup="dialog" onClick={() => setConsoleOpen(true)}>
+            {t('console.openButton')}
+          </Button>
+        </SettingAction>
+        <SettingAction label={t('settings.updateFirmware')}>
+          <ConfirmButton size="sm" label={t('settings.updateFirmware')} disabled={locked}
+            onConfirm={() => post('/update-firmware')} />
+        </SettingAction>
+        <SettingAction label={t('settings.clearCache')}>
+          <Button size="sm" busy={busy === '/clear-cache'} disabled={locked} onClick={() => void post('/clear-cache')}>
+            {sendingLabel('/clear-cache', t('settings.clearCache'))}
+          </Button>
+        </SettingAction>
+        <SettingAction label={t('settings.softReset')}>
+          <ConfirmButton size="sm" label={t('settings.softReset')} disabled={locked}
+            onConfirm={() => post('/reset', { type: 'Soft' })} />
+        </SettingAction>
+        <SettingAction label={t('settings.hardReset')}>
+          <ConfirmButton size="sm" label={t('settings.hardReset')} disabled={locked}
+            onConfirm={() => post('/reset', { type: 'Hard' })} />
+        </SettingAction>
       </div>
-      <div className="setting-row">
-        <span>{t('console.open')}</span>
-        <button className="btn btn-sm" aria-haspopup="dialog" onClick={() => setConsoleOpen(true)}>
-          {t('console.openButton')}
-        </button>
-      </div>
-      <div className="setting-row">
-        <span>{t('settings.updateFirmware')}</span>
-        <button
-          className="btn btn-sm"
-          disabled={disabled || busy !== null}
-          onClick={() => post('/update-firmware')}
-        >
-          {busy === '/update-firmware' ? t('settings.maintenanceSending') : t('settings.updateFirmware')}
-        </button>
-      </div>
-      <div className="setting-row">
-        <span>{t('settings.clearCache')}</span>
-        <button
-          className="btn btn-sm"
-          disabled={disabled || busy !== null}
-          onClick={() => post('/clear-cache')}
-        >
-          {busy === '/clear-cache' ? t('settings.maintenanceSending') : t('settings.clearCache')}
-        </button>
-      </div>
-      <div className="setting-row">
-        <span>{t('settings.softReset')}</span>
-        <button
-          className={`btn btn-sm ${pendingReset === 'Soft' ? 'danger' : ''}`}
-          disabled={disabled || busy !== null}
-          onClick={() => handleReset('Soft')}
-        >
-          {pendingReset === 'Soft' ? t('settings.confirmAction') : t('settings.softReset')}
-        </button>
-      </div>
-      <div className="setting-row">
-        <span>{t('settings.hardReset')}</span>
-        <button
-          className={`btn btn-sm ${pendingReset === 'Hard' ? 'danger' : ''}`}
-          disabled={disabled || busy !== null}
-          onClick={() => handleReset('Hard')}
-        >
-          {pendingReset === 'Hard' ? t('settings.confirmAction') : t('settings.hardReset')}
-        </button>
-      </div>
-      </div>
-      {msg && (
-        <div className="msg" style={{ color: msg.kind === 'err' ? 'var(--danger)' : undefined }}>
-          {msg.text}
-        </div>
-      )}
-      <OcppConsole open={consoleOpen} onClose={() => setConsoleOpen(false)} timezone={timezone}
+      <MessageLine msg={msg} className="set-msg" />
+      <OcppConsole open={consoleOpen && visible} onClose={closeConsole} timezone={timezone}
         chargePoints={chargePoints} defaultCpId={cpID || undefined} />
-    </fieldset>
+    </div>
   );
 }
 
-function RenaultTfaSection({ refreshKey, autoStart, onAutoStartConsumed }: { refreshKey?: number; autoStart?: boolean; onAutoStartConsumed?: () => void }) {
-  const { t } = useTranslation();
+function RenaultTfaSection({ refreshKey, autoStart, onAutoStartConsumed, visible, timezone }: {
+  refreshKey?: number;
+  autoStart?: boolean;
+  onAutoStartConsumed?: () => void;
+  visible: boolean;
+  timezone: string;
+}) {
+  const { t, locale } = useTranslation();
   const [status, setStatus] = useState<RenaultTfaStatus | null>(null);
   const [phase, setPhase] = useState<'idle' | 'sending' | 'codeSent' | 'verifying'>('idle');
   const [code, setCode] = useState('');
-  const [msg, setMsg] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
+  const [msg, setMsg] = useState<Message | null>(null);
   const autoStartedRef = useRef(false);
 
-  const loadStatus = () => {
-    fetch('/api/renault/tfa/status')
+  const loadStatus = useCallback(() => {
+    apiFetch('/api/renault/tfa/status')
       .then((r) => (r.ok ? r.json() : null))
       .then((s: RenaultTfaStatus | null) => { if (s) setStatus(s); })
       .catch(() => {});
-  };
+  }, []);
 
-  useEffect(loadStatus, [refreshKey]);
+  useEffect(loadStatus, [refreshKey, loadStatus]);
 
   const sendCode = async () => {
     setPhase('sending');
     setMsg(null);
     try {
-      const resp = await fetch('/api/renault/tfa/start', { method: 'POST' });
+      const resp = await apiFetch('/api/renault/tfa/start', { method: 'POST' });
       if (!resp.ok) {
-        const text = await resp.text();
+        const text = await resp.text().catch(() => '');
         setMsg({ kind: 'err', text: text.trim() || t('renault.tfaSendCode') });
         setPhase('idle');
         return;
@@ -482,13 +501,9 @@ function RenaultTfaSection({ refreshKey, autoStart, onAutoStartConsumed }: { ref
     setPhase('verifying');
     setMsg(null);
     try {
-      const resp = await fetch('/api/renault/tfa/verify', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ code: trimmed }),
-      });
+      const resp = await apiFetch('/api/renault/tfa/verify', jsonInit('POST', { code: trimmed }));
       if (!resp.ok) {
-        const text = await resp.text();
+        const text = await resp.text().catch(() => '');
         setMsg({ kind: 'err', text: text.trim() || t('renault.tfaVerify') });
         setPhase('codeSent');
         return;
@@ -503,77 +518,70 @@ function RenaultTfaSection({ refreshKey, autoStart, onAutoStartConsumed }: { ref
     }
   };
 
-  // When the user arrives via the re-auth banner, scroll to the verification
-  // controls and kick off the code request once.
-  useEffect(() => {
-    if (!autoStart) return;
+  // Arriving from the re-verification notice: once the vehicle pane is shown,
+  // scroll to the controls and request the code once.
+  const runAutoStart = useEffectEvent(() => {
     document.getElementById('renault-verification')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
     if (status == null) return; // wait until we know whether Renault is configured
     if (!autoStartedRef.current && status.configured) {
       autoStartedRef.current = true;
-      sendCode();
+      void sendCode();
     }
     onAutoStartConsumed?.();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [autoStart, status]);
+  });
+  useEffect(() => {
+    if (autoStart && visible) runAutoStart();
+  }, [autoStart, visible, status]);
 
   const configured = status?.configured ?? false;
   const busy = phase === 'sending' || phase === 'verifying';
+  const codeEntry = phase === 'codeSent' || phase === 'verifying';
 
   return (
-    <div id="renault-verification" className="renault-tfa">
-      <div className="setting-subheading">{t('renault.tfa')}</div>
+    <div id="renault-verification" className="set-tfa">
+      <h4 className="set-tfa__title">{t('renault.tfa')}</h4>
       {!configured ? (
-        <div className="msg">{t('renault.tfaNotConfigured')}</div>
+        <p className="set-note">{t('renault.tfaNotConfigured')}</p>
       ) : (
-        <>
-          <div className="setting-row">
-            <span>
+        <div className="set-rows">
+          <div className="set-action">
+            <span className="set-action__label">
               {status?.required
-                ? t('renault.tfaRequired')
-                : status?.completedAt
-                  ? t('renault.tfaLastVerified', { date: new Date(status.completedAt).toLocaleString() })
-                  : t('renault.tfaVerified')}
+                ? <StatusLabel tone="warning" size="sm">{t('renault.tfaRequired')}</StatusLabel>
+                : <StatusLabel tone="success" size="sm">
+                  {status?.completedAt
+                    ? t('renault.tfaLastVerified', { date: fmtDayTime(status.completedAt, locale, timezone) })
+                    : t('renault.tfaVerified')}
+                </StatusLabel>}
             </span>
-            <button
-              className="btn btn-sm"
-              disabled={busy}
-              onClick={sendCode}
-            >
-              {phase === 'sending'
-                ? t('renault.tfaSending')
-                : phase === 'codeSent' || phase === 'verifying'
-                  ? t('renault.tfaResend')
-                  : t('renault.tfaSendCode')}
-            </button>
+            <div className="set-action__control">
+              <Button size="sm" busy={phase === 'sending'} disabled={busy} onClick={() => void sendCode()}>
+                {phase === 'sending'
+                  ? t('renault.tfaSending')
+                  : codeEntry ? t('renault.tfaResend') : t('renault.tfaSendCode')}
+              </Button>
+            </div>
           </div>
-          {(phase === 'codeSent' || phase === 'verifying') && (
-            <div className="setting-row">
+          {codeEntry && (
+            <form className="set-tfa__code" onSubmit={(e) => { e.preventDefault(); void verify(); }}>
               <input
                 type="text"
                 inputMode="numeric"
                 autoComplete="one-time-code"
                 maxLength={8}
+                aria-label={t('renault.tfaCodePlaceholder')}
                 placeholder={t('renault.tfaCodePlaceholder')}
                 value={code}
                 onChange={(e) => setCode(e.target.value)}
               />
-              <button
-                className="btn btn-sm"
-                disabled={phase === 'verifying' || !code.trim()}
-                onClick={verify}
-              >
+              <Button type="submit" size="sm" variant="primary" busy={phase === 'verifying'} disabled={!code.trim()}>
                 {phase === 'verifying' ? t('renault.tfaVerifying') : t('renault.tfaVerify')}
-              </button>
-            </div>
+              </Button>
+            </form>
           )}
-        </>
-      )}
-      {msg && (
-        <div className="msg" style={{ color: msg.kind === 'err' ? 'var(--danger)' : undefined }}>
-          {msg.text}
         </div>
       )}
+      <MessageLine msg={msg} className="set-msg" />
     </div>
   );
 }

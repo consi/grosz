@@ -1,0 +1,99 @@
+/* Logs: toolbar, event list, inline detail or inspector. */
+.lg { container: lg / inline-size; min-width: 0; }
+
+.lg-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+  margin-bottom: var(--space-3);
+}
+.lg-filter { width: auto; max-width: 100%; }
+.lg-count { margin-right: auto; font-size: var(--fs-sm); }
+.lg-notice { margin-bottom: var(--space-3); }
+
+.lg-empty { display: grid; place-content: center; gap: 2px; min-height: 120px; text-align: center; }
+.lg-empty__hint { font-size: var(--fs-xs); }
+
+.lg-list { min-width: 0; transition: opacity var(--dur-2) var(--ease); }
+.lg-list.is-busy, .lg-inspector.is-busy { opacity: 0.55; }
+.lg-item { border-bottom: 1px solid var(--border); }
+.lg-item:last-child { border-bottom: 0; }
+
+.lg-row, .lg-inspector__head {
+  display: grid;
+  align-items: center;
+  column-gap: var(--space-3);
+  row-gap: 2px;
+  width: 100%;
+  min-height: var(--control-h);
+  padding: 6px var(--space-2);
+  font-size: var(--fs-sm);
+  text-align: left;
+  color: var(--text);
+  background: none;
+  border: 0;
+  border-left: 2px solid transparent;
+  transition: background-color var(--dur-1) var(--ease);
+}
+.lg-row.is-current { background: var(--state-press); }
+.lg-row:active { background: var(--state-press); }
+@media (hover: hover) { .lg-row:hover:not(.is-current) { background: var(--state-hover); } }
+/* Warnings and errors: a tone rule on the left edge, next to the level label. */
+.lg-row--flag { border-left-color: var(--tone-fg); }
+
+.lg--ocpp :is(.lg-row, .lg-inspector__head) {
+  grid-template-columns: auto auto minmax(0, 1fr) auto;
+  grid-template-areas: 'time dir action cp';
+}
+.lg--sys :is(.lg-row, .lg-inspector__head) {
+  grid-template-columns: auto 8rem minmax(0, 1fr) auto;
+  grid-template-areas: 'time src action level';
+}
+.lg-time { grid-area: time; font-family: var(--font-mono); font-size: var(--fs-xs); color: var(--text-3); white-space: nowrap; }
+.lg-dir { grid-area: dir; display: flex; color: var(--text-2); }
+.lg-action { grid-area: action; min-width: 0; font-weight: 500; overflow-wrap: anywhere; }
+.lg-cp { grid-area: cp; font-size: var(--fs-xs); overflow-wrap: anywhere; }
+.lg-src { grid-area: src; min-width: 0; font-size: var(--fs-xs); overflow-wrap: anywhere; }
+.lg-level { grid-area: level; display: flex; justify-content: flex-end; }
+
+/* Narrow: time and secondary data on the first line, the action under it. */
+@container lg (max-width: 519.98px) {
+  .lg--ocpp :is(.lg-row, .lg-inspector__head) {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    grid-template-areas: 'time time cp' 'dir action action';
+  }
+  .lg--sys :is(.lg-row, .lg-inspector__head) {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    grid-template-areas: 'time time level' 'src action action';
+    align-items: baseline;
+  }
+  .lg--sys .lg-src { max-width: 9rem; }
+}
+
+.lg-detail { display: grid; gap: var(--space-3); padding: var(--space-2) var(--space-2) var(--space-3); min-width: 0; }
+.lg-detail .json { max-height: 60vh; }
+.lg-sections { display: grid; gap: var(--space-3); min-width: 0; }
+.lg-section { display: grid; gap: var(--space-1); min-width: 0; }
+.lg-section__label { font-size: var(--fs-xs); font-weight: 500; color: var(--text-3); }
+
+/* Wide: the list with a sticky inspector beside it. */
+.lg.is-split .lg-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  align-items: start;
+}
+.lg.is-split .lg-list { padding-right: var(--space-3); border-right: 1px solid var(--border); }
+.lg-inspector {
+  position: sticky;
+  top: var(--space-3);
+  max-height: calc(100dvh - 2 * var(--space-3));
+  min-width: 0;
+  padding-left: var(--space-3);
+  overflow: auto;
+  overscroll-behavior: contain;
+  transition: opacity var(--dur-2) var(--ease);
+}
+.lg-inspector__head { padding-top: 0; border-bottom: 1px solid var(--border); padding-bottom: var(--space-2); }
+.lg-inspector .lg-detail { padding-top: var(--space-3); }
+.lg-inspector .lg-detail .json { max-height: none; }

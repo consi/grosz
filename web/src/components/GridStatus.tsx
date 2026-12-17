@@ -1,6 +1,10 @@
-import { useState, useEffect, useCallback } from 'react';
+import { memo, useEffect, useMemo, useState, type PointerEvent } from 'react';
 import type { MeterLive } from '../types';
 import { useTranslation } from '../i18n';
+import { Panel, StatusLabel } from '../ui';
+import { apiFetch } from '../utils/api';
+import { DASH, fmtAmps, fmtPower, fmtVolts } from '../utils/format';
+import { fmtTime } from '../utils/time';
 
 interface PhaseReading {
   timestamp: string;
@@ -11,162 +15,173 @@ interface PhaseReading {
 
 interface Props {
   data: MeterLive | null;
+  // Display timezone for the scrubbed reading's time; the browser's when absent.
+  timezone?: string;
 }
 
-export function GridStatus({ data }: Props) {
-  const { t } = useTranslation();
-  const [history, setHistory] = useState<PhaseReading[]>([]);
-  const [hoverIdx, setHoverIdx] = useState<number | null>(null);
+const HISTORY_MS = 30000;
+const LOCAL_TZ = Intl.DateTimeFormat().resolvedOptions().timeZone;
+const NO_POINTS: number[] = [];
 
-  const fetchHistory = useCallback(() => {
-    fetch('/api/meter/phases?minutes=60')
-      .then((r) => r.json())
-      .then((d) => { if (Array.isArray(d)) setHistory(d); })
-      .catch(() => {});
-  }, []);
+const watts = (w: number) => `${w.toFixed(0)} W`;
+
+export const GridStatus = memo(function GridStatus({ data, timezone }: Props) {
+  const { t, locale } = useTranslation();
+  const [history, setHistory] = useState<PhaseReading[]>([]);
+  const [scrubIdx, setScrubIdx] = useState<number | null>(null);
 
   useEffect(() => {
-    fetchHistory();
-    const interval = setInterval(fetchHistory, 30000);
-    return () => clearInterval(interval);
-  }, [fetchHistory]);
+    let alive = true;
+    const load = () => {
+      apiFetch('/api/meter/phases?minutes=60')
+        .then((r) => (r.ok ? r.json() : null))
+        .then((d) => { if (alive && Array.isArray(d)) setHistory(d); })
+        .catch(() => {});
+    };
+    load();
+    const interval = setInterval(load, HISTORY_MS);
+    return () => { alive = false; clearInterval(interval); };
+  }, []);
 
-  if (!data || !data.phases?.length) {
-    return (
-      <section className="card grid-card">
-        <div className="card-head"><h2>{t('grid.heading')}</h2></div>
-        <p className="muted empty">{t('grid.noData')}</p>
-      </section>
-    );
-  }
-
-  const importing = data.totalPower >= 0;
-
-  const phaseData = [
+  const series = useMemo(() => [
     history.map((r) => r.phase1W),
     history.map((r) => r.phase2W),
     history.map((r) => r.phase3W),
-  ];
+  ], [history]);
 
-  const hoverReading = hoverIdx != null ? history[hoverIdx] : null;
+  if (!data || !data.phases?.length) {
+    return (
+      <Panel className="mains-panel" title={t('grid.heading')}>
+        <p className="mains-empty">{t('grid.noData')}</p>
+      </Panel>
+    );
+  }
 
-  const phaseValues: [number, number, number] = [
-    hoverReading ? hoverReading.phase1W : data.phases[0]?.power ?? 0,
-    hoverReading ? hoverReading.phase2W : data.phases[1]?.power ?? 0,
-    hoverReading ? hoverReading.phase3W : data.phases[2]?.power ?? 0,
-  ];
+  const reading = scrubIdx != null && scrubIdx < history.length ? history[scrubIdx] : null;
+  const scrubbed = reading ? [reading.phase1W, reading.phase2W, reading.phase3W] : null;
+  const total = scrubbed ? scrubbed.reduce((a, b) => a + b, 0) : data.totalPower;
+
+  const aside = (
+    <span className="mains-head">
+      <span className="mains-total">
+        <span className="mains-total__value num">{fmtPower(Math.abs(total))}</span>
+        {total >= 0
+          ? <span className="mains-total__dir">{t('grid.import')}</span>
+          : <StatusLabel tone="success" size="sm">{t('grid.export')}</StatusLabel>}
+      </span>
+      <span className="mains-freq num">
+        {reading ? fmtTime(reading.timestamp, locale, timezone || LOCAL_TZ) : `${data.frequency.toFixed(2)} Hz`}
+      </span>
+    </span>
+  );
 
   return (
-    <section className="card grid-card">
-      <div className="card-head">
-        <h2>{t('grid.heading')}</h2>
-        <div className="card-aside">
-          <div className="grid-total num">
-            <span className={`grid-total-power ${importing ? 'importing' : 'exporting'}`}>
-              {Math.abs(data.totalPower).toFixed(0)} W
-            </span>
-            <span className="grid-freq">{data.frequency.toFixed(2)} Hz</span>
-          </div>
-        </div>
-      </div>
-      <div className="grid-status">
-        {data.phases.map((phase, i) => (
-          <div key={i} className="grid-phase">
-            <Sparkline
-              data={phaseData[i]}
-              hoverIdx={hoverIdx}
-              onHoverChange={setHoverIdx}
-            />
-            <div className="grid-phase-content num">
-              <div className="grid-phase-title">{t('grid.phase', { n: i + 1 })}</div>
-              <div className="grid-value">{(phaseValues[i] ?? 0).toFixed(0)} W</div>
-              <div className="grid-detail"><span>{phase.voltage.toFixed(1)} V</span> <span>{phase.current.toFixed(2)} A</span></div>
-            </div>
-          </div>
-        ))}
-      </div>
-    </section>
+    <Panel className="mains-panel" title={t('grid.heading')} aside={aside}>
+      <ul className="mains-phases">
+        {data.phases.map((phase, i) => {
+          const power = scrubbed ? scrubbed[i] ?? 0 : phase.power;
+          return (
+            <li key={i} className="mains-phase">
+              <span className="mains-phase__name">{t('grid.phase', { n: i + 1 })}</span>
+              <span className="mains-phase__power num">{watts(power)}</span>
+              <span className="mains-phase__vi num">
+                {scrubbed ? DASH : fmtVolts(phase.voltage)}
+                {' · '}
+                {scrubbed ? DASH : fmtAmps(phase.current, 2)}
+              </span>
+              <Sparkline data={series[i] ?? NO_POINTS} index={scrubIdx} onScrub={setScrubIdx} />
+            </li>
+          );
+        })}
+      </ul>
+    </Panel>
   );
+});
+
+const W = 100;
+const H = 28;
+const PAD = 2;
+
+interface SparkGeometry { line: string; area: string; zeroY: number | null; y: (v: number) => number }
+
+// sparkGeometry draws on a signed scale: the domain always includes 0, so
+// export (negative power) is shown below a faint zero line instead of clipped.
+function sparkGeometry(data: number[]): SparkGeometry | null {
+  if (data.length < 2) return null;
+  let lo = 0;
+  let hi = 0;
+  for (const v of data) {
+    if (v < lo) lo = v;
+    if (v > hi) hi = v;
+  }
+  if (hi - lo < 1) hi = lo + 1;
+  const y = (v: number) => PAD + ((hi - v) / (hi - lo)) * (H - 2 * PAD);
+  const step = W / (data.length - 1);
+  const pts = data.map((v, i) => `${(i * step).toFixed(2)},${y(v).toFixed(2)}`);
+  const base = y(0).toFixed(2);
+  return {
+    line: `M${pts.join('L')}`,
+    area: `M0,${base}L${pts.join('L')}L${W},${base}Z`,
+    zeroY: lo < 0 ? y(0) : null,
+    y,
+  };
 }
 
 interface SparklineProps {
   data: number[];
-  hoverIdx: number | null;
-  onHoverChange: (idx: number | null) => void;
+  index: number | null;
+  onScrub: (idx: number | null) => void;
 }
 
-function Sparkline({ data, hoverIdx, onHoverChange }: SparklineProps) {
-  if (data.length < 2) return null;
+// memo: live meter updates re-render the panel every few seconds, but a
+// sparkline only changes with its history or the scrub position.
+const Sparkline = memo(function Sparkline({ data, index, onScrub }: SparklineProps) {
+  const geo = useMemo(() => sparkGeometry(data), [data]);
+  if (!geo) return <span className="mains-spark" aria-hidden="true" />;
 
-  const w = 200;
-  const h = 60;
-  const max = Math.max(...data, 1);
-  const step = w / (data.length - 1);
-
-  const points = data.map((v, i) => {
-    const x = i * step;
-    const y = h - (v / max) * h;
-    return `${x},${y}`;
-  });
-
-  const areaPath = `M0,${h} L${points.join(' L')} L${w},${h} Z`;
-  const linePath = `M${points.join(' L')}`;
-
-  const updateFromPointer = (e: React.PointerEvent<SVGSVGElement>) => {
+  const scrubAt = (e: PointerEvent<HTMLSpanElement>) => {
     const rect = e.currentTarget.getBoundingClientRect();
     if (rect.width <= 0) return;
-    const x = e.clientX - rect.left;
-    const ratio = Math.max(0, Math.min(1, x / rect.width));
-    const idx = Math.round(ratio * (data.length - 1));
-    onHoverChange(idx);
+    const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+    onScrub(Math.round(ratio * (data.length - 1)));
   };
-
-  const handlePointerDown = (e: React.PointerEvent<SVGSVGElement>) => {
+  const onDown = (e: PointerEvent<HTMLSpanElement>) => {
     try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* ignore */ }
-    updateFromPointer(e);
+    scrubAt(e);
   };
-
-  const handlePointerUp = (e: React.PointerEvent<SVGSVGElement>) => {
+  const onUp = (e: PointerEvent<HTMLSpanElement>) => {
     try { e.currentTarget.releasePointerCapture(e.pointerId); } catch { /* ignore */ }
-    if (e.pointerType !== 'mouse') onHoverChange(null);
+    if (e.pointerType !== 'mouse') onScrub(null);
   };
+  const clear = () => onScrub(null);
 
-  const validIdx = hoverIdx != null && hoverIdx >= 0 && hoverIdx < data.length ? hoverIdx : null;
-  const cursorX = validIdx != null ? validIdx * step : 0;
-  const cursorY = validIdx != null ? h - (data[validIdx] / max) * h : 0;
+  const at = index != null && index >= 0 && index < data.length ? index : null;
+  const cursorLeft = at != null ? `${(at / (data.length - 1)) * 100}%` : undefined;
+  const cursorTop = at != null ? `${(geo.y(data[at]) / H) * 100}%` : undefined;
 
   return (
-    <svg
-      className="sparkline"
-      viewBox={`0 0 ${w} ${h}`}
-      preserveAspectRatio="none"
-      style={{ touchAction: 'pan-y' }}
-      onPointerMove={updateFromPointer}
-      onPointerDown={handlePointerDown}
-      onPointerUp={handlePointerUp}
-      onPointerLeave={() => onHoverChange(null)}
-      onPointerCancel={() => onHoverChange(null)}
+    <span
+      className="mains-spark"
+      aria-hidden="true"
+      onPointerMove={scrubAt}
+      onPointerDown={onDown}
+      onPointerUp={onUp}
+      onPointerLeave={clear}
+      onPointerCancel={clear}
     >
-      <path d={areaPath} className="sparkline-area" />
-      <path d={linePath} className="sparkline-line" />
-      {validIdx != null && (
+      <svg className="mains-spark__svg" viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none">
+        {geo.zeroY != null && (
+          <line className="mains-spark__zero" x1={0} x2={W} y1={geo.zeroY} y2={geo.zeroY} vectorEffect="non-scaling-stroke" />
+        )}
+        <path className="mains-spark__area" d={geo.area} />
+        <path className="mains-spark__line" d={geo.line} vectorEffect="non-scaling-stroke" />
+      </svg>
+      {at != null && (
         <>
-          <line
-            x1={cursorX}
-            x2={cursorX}
-            y1={0}
-            y2={h}
-            className="sparkline-cursor"
-          />
-          <circle
-            cx={cursorX}
-            cy={cursorY}
-            r={2}
-            className="sparkline-cursor-dot"
-            vectorEffect="non-scaling-stroke"
-          />
+          <span className="mains-spark__cursor" style={{ left: cursorLeft }} />
+          <span className="mains-spark__dot" style={{ left: cursorLeft, top: cursorTop }} />
         </>
       )}
-    </svg>
+    </span>
   );
-}
+});
