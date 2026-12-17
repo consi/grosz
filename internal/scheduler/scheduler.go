@@ -1339,10 +1339,6 @@ func (s *Scheduler) sendStartForced(cpID, mode string, suspendedEVOverride bool,
 	return nil
 }
 
-func (s *Scheduler) sendStop(cpID string, txnID int, mode string) {
-	s.sendStopReason(cpID, txnID, mode, "")
-}
-
 // sendStopReason sends RemoteStopTransaction without waiting for the answer.
 func (s *Scheduler) sendStopReason(cpID string, txnID int, mode, reason string) {
 	if !s.lastStopSent.IsZero() && time.Since(s.lastStopSent) < remoteCmdCooldown {

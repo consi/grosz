@@ -784,7 +784,6 @@ func TestControlCharging_PlugCheck_Force_AllowsWhenPlugged(t *testing.T) {
 	assert.Equal(t, 1, mock.starts, "should allow start when Renault reports plugged")
 }
 
-
 func TestControlCharging_PlugCheck_Disabled_AllowsWhenUnplugged(t *testing.T) {
 	mock := &mockCharger{connected: true, status: "Preparing", txnID: 0}
 	s, st := newTestScheduler(t, mock)
@@ -873,9 +872,6 @@ func TestControlCharging_PlugCheck_DoesNotBlockStop(t *testing.T) {
 	assert.Equal(t, 1, mock.stops, "plug check must not block the fallback stop")
 	assert.Equal(t, 0, mock.starts)
 }
-
-
-
 
 // Lower-bound: 30min minimum age cap prevents short poll_intervals (e.g. 5min)
 // from causing flaky blocks. With poll_interval=5, max age is still 30min.

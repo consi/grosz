@@ -197,17 +197,18 @@ func deriveDesired(mode string, sched *Schedule, powerW float64, now time.Time) 
 	}
 	d := desired{Source: "schedule"}
 	wins := planWindows(sched, now)
-	for i, w := range wins {
-		if w.Start.Sub(now) < minHold { // active now (or about to start)
-			d.Allow, d.AllowEnd, d.PowerW = true, w.End, w.Power
-			if i+1 < len(wins) {
-				d.NextStart = wins[i+1].Start
-			}
-			return d
-		}
-		d.NextStart = w.Start
+	if len(wins) == 0 {
 		return d
 	}
+	w := wins[0]
+	if w.Start.Sub(now) < minHold { // active now (or about to start)
+		d.Allow, d.AllowEnd, d.PowerW = true, w.End, w.Power
+		if len(wins) > 1 {
+			d.NextStart = wins[1].Start
+		}
+		return d
+	}
+	d.NextStart = w.Start
 	return d
 }
 
