@@ -88,6 +88,7 @@ const pl: Translations = {
   'price.avg': '\u015ar.: {value}',
   'price.max': 'Max: {value}',
   'price.scheduled': 'Zaplanowane',
+  'price.scheduledPast': 'Było zaplanowane',
   'price.usage': 'Zu\u017cycie',
   'price.chargeStart': 'Start \u0142adowania',
   'price.chargeStop': 'Stop \u0142adowania',

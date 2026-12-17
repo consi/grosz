@@ -11,6 +11,9 @@ interface PhaseReading {
   phase1W: number;
   phase2W: number;
   phase3W: number;
+  volts?: number[];
+  amps?: number[];
+  frequency?: number;
 }
 
 interface Props {
@@ -59,6 +62,8 @@ export const GridStatus = memo(function GridStatus({ data, timezone }: Props) {
 
   const reading = scrubIdx != null && scrubIdx < history.length ? history[scrubIdx] : null;
   const scrubbed = reading ? [reading.phase1W, reading.phase2W, reading.phase3W] : null;
+  // Readings stored before volts, amps and frequency were recorded lack them.
+  const scrubFreq = reading?.frequency ? `${reading.frequency.toFixed(2)} Hz · ` : '';
   const total = scrubbed ? scrubbed.reduce((a, b) => a + b, 0) : data.totalPower;
 
   const aside = (
@@ -70,7 +75,7 @@ export const GridStatus = memo(function GridStatus({ data, timezone }: Props) {
           : <StatusLabel tone="success" size="sm">{t('grid.export')}</StatusLabel>}
       </span>
       <span className="mains-freq num">
-        {reading ? fmtTime(reading.timestamp, locale, timezone || LOCAL_TZ) : `${data.frequency.toFixed(2)} Hz`}
+        {reading ? `${scrubFreq}${fmtTime(reading.timestamp, locale, timezone || LOCAL_TZ)}` : `${data.frequency.toFixed(2)} Hz`}
       </span>
     </span>
   );
@@ -85,9 +90,9 @@ export const GridStatus = memo(function GridStatus({ data, timezone }: Props) {
               <span className="mains-phase__name">{t('grid.phase', { n: i + 1 })}</span>
               <span className="mains-phase__power num">{watts(power)}</span>
               <span className="mains-phase__vi num">
-                {scrubbed ? DASH : fmtVolts(phase.voltage)}
+                {reading ? (reading.volts?.[i] != null ? fmtVolts(reading.volts[i]) : DASH) : fmtVolts(phase.voltage)}
                 {' · '}
-                {scrubbed ? DASH : fmtAmps(phase.current, 2)}
+                {reading ? (reading.amps?.[i] != null ? fmtAmps(reading.amps[i], 2) : DASH) : fmtAmps(phase.current, 2)}
               </span>
               <Sparkline data={series[i] ?? NO_POINTS} index={scrubIdx} onScrub={setScrubIdx} />
             </li>

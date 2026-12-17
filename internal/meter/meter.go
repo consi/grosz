@@ -286,6 +286,9 @@ func (p *Poller) poll(baseURL string) {
 				Phase1W:   live.Phases[0].Power,
 				Phase2W:   live.Phases[1].Power,
 				Phase3W:   live.Phases[2].Power,
+				Volts:     []float64{live.Phases[0].Voltage, live.Phases[1].Voltage, live.Phases[2].Voltage},
+				Amps:      []float64{live.Phases[0].Current, live.Phases[1].Current, live.Phases[2].Current},
+				Frequency: live.Frequency,
 			})
 		}
 

@@ -93,3 +93,21 @@ func TestInsertChartMarker_PreservesType(t *testing.T) {
 	}
 }
 
+
+func TestPhaseReadingsKeepVoltsAmpsAndFrequency(t *testing.T) {
+	s := testStore(t)
+	now := time.Now()
+	require.NoError(t, s.InsertPhaseReading(PhaseReading{Timestamp: now.Add(-time.Minute), Phase1W: 1, Phase2W: 2, Phase3W: 3}))
+	require.NoError(t, s.InsertPhaseReading(PhaseReading{
+		Timestamp: now, Phase1W: 10, Phase2W: 20, Phase3W: 30,
+		Volts: []float64{235, 236, 237}, Amps: []float64{1.5, 2.5, 3.5}, Frequency: 49.98,
+	}))
+	got, err := s.RecentPhaseReadings(10)
+	require.NoError(t, err)
+	require.Len(t, got, 2)
+	assert.Nil(t, got[0].Volts)
+	assert.Zero(t, got[0].Frequency)
+	assert.Equal(t, []float64{235, 236, 237}, got[1].Volts)
+	assert.Equal(t, []float64{1.5, 2.5, 3.5}, got[1].Amps)
+	assert.InDelta(t, 49.98, got[1].Frequency, 1e-9)
+}

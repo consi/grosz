@@ -88,6 +88,7 @@ const uk: Translations = {
   'price.avg': '\u0421\u0435\u0440: {value}',
   'price.max': '\u041c\u0430\u043a\u0441: {value}',
   'price.scheduled': '\u0417\u0430\u043f\u043b\u0430\u043d\u043e\u0432\u0430\u043d\u043e',
+  'price.scheduledPast': 'Було заплановано',
   'price.usage': '\u0421\u043f\u043e\u0436\u0438\u0432\u0430\u043d\u043d\u044f',
   'price.chargeStart': '\u041f\u043e\u0447\u0430\u0442\u043e\u043a \u0437\u0430\u0440\u044f\u0434\u043a\u0438',
   'price.chargeStop': '\u041a\u0456\u043d\u0435\u0446\u044c \u0437\u0430\u0440\u044f\u0434\u043a\u0438',

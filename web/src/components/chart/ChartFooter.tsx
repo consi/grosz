@@ -48,6 +48,7 @@ function Legend() {
   const { t } = useTranslation();
   return <ul className="pc-legend">
     <li className="pc-legend__item"><span className="pc-swatch pc-swatch--band" aria-hidden="true" />{t('price.scheduled')}</li>
+    <li className="pc-legend__item"><span className="pc-swatch pc-swatch--past" aria-hidden="true" />{t('price.scheduledPast')}</li>
     <li className="pc-legend__item"><span className="pc-swatch pc-swatch--usage" aria-hidden="true" />{t('price.usage')}</li>
     {MARKER_TYPES.map((type) => <li key={type} className="pc-legend__item">
       <svg className="pc-legend__mark" width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">

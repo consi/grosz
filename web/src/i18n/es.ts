@@ -88,6 +88,7 @@ const es: Translations = {
   'price.avg': 'Prom: {value}',
   'price.max': 'M\u00e1x: {value}',
   'price.scheduled': 'Programado',
+  'price.scheduledPast': 'Estuvo programado',
   'price.usage': 'Consumo',
   'price.chargeStart': 'Inicio de carga',
   'price.chargeStop': 'Fin de carga',

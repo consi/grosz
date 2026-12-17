@@ -9,6 +9,7 @@ const (
 	ActionLoadSchedule        Action = "loadSchedule"
 	ActionSaveSchedule        Action = "saveSchedule"
 	ActionRecompute           Action = "recompute"
+	ActionRecordPlanWindow    Action = "recordPlanWindow"
 	ActionApplyProfile        Action = "applyProfile"
 	ActionControlCharging     Action = "controlCharging"
 	ActionModeChangeRequested Action = "modeChangeRequested"
@@ -105,6 +106,7 @@ const (
 	ActionPurgePhaseReadings Action = "purgePhaseReadings"
 	ActionPurgeOverrides     Action = "purgeOverrides"
 	ActionPurgeRates         Action = "purgeRates"
+	ActionPurgePlanHistory   Action = "purgePlanHistory"
 	ActionPurgeWebSessions   Action = "purgeWebSessions"
 )
 

@@ -10,7 +10,7 @@ export interface ChartMarker {
 export interface Hour { startMs: number; endMs: number; price: number; dayKey: string; hour: number }
 // Integer slots: 1 <= span <= N, 0 <= start <= N - span.
 export interface Win { start: number; span: number }
-export type PresetId = 'next24' | 'today' | 'tomorrow' | 'all';
+export type PresetId = 'next24' | 'today' | 'tomorrow' | 'recent' | 'all';
 export type View = { kind: 'preset'; id: PresetId } | { kind: 'custom'; startMs: number; endMs: number };
 export interface Rect { x: number; y: number; w: number; h: number }
 export interface Bands { price: Rect; events: Rect; usage: Rect | null; axis: Rect; plot: Rect }
@@ -49,10 +49,11 @@ function zonedParts(ms: number, tz: string): { dayKey: string; hour: number } {
   return { dayKey: `${part('year')}-${part('month')}-${part('day')}`, hour: Number(part('hour')) % 24 };
 }
 
-function nextDayKey(key: string): string {
+function shiftDayKey(key: string, days: number): string {
   const [y, m, d] = key.split('-').map(Number);
-  return new Date(Date.UTC(y, m - 1, d + 1)).toISOString().slice(0, 10);
+  return new Date(Date.UTC(y, m - 1, d + days)).toISOString().slice(0, 10);
 }
+const nextDayKey = (key: string) => shiftDayKey(key, 1);
 
 export function buildHours(rates: Rate[], tz: string): Hour[] {
   return rates
@@ -111,6 +112,11 @@ export function presetWindow(id: PresetId, hours: Hour[], nowMs: number, tz: str
     case 'tomorrow': {
       const key = nextDayKey(zonedParts(nowMs, tz).dayKey);
       return runWhere(hours, (h) => h.dayKey === key);
+    }
+    // Yesterday onwards: what the chart showed before it kept two weeks of history.
+    case 'recent': {
+      const key = shiftDayKey(zonedParts(nowMs, tz).dayKey, -1);
+      return runWhere(hours, (h) => h.dayKey >= key);
     }
     case 'next24': {
       const span = Math.min(24, n);
@@ -441,6 +447,9 @@ export function visibleStats(hours: Hour[], win: Win): { min: number; avg: numbe
 export function presetLabel(id: Exclude<PresetId, 'all'>, locale: string): string {
   if (id === 'next24') {
     return new Intl.NumberFormat(locale, { style: 'unit', unit: 'hour', unitDisplay: 'narrow' }).format(24);
+  }
+  if (id === 'recent') {
+    return new Intl.NumberFormat(locale, { style: 'unit', unit: 'day', unitDisplay: 'narrow' }).format(3);
   }
   const text = new Intl.RelativeTimeFormat(locale, { numeric: 'auto' }).format(id === 'today' ? 0 : 1, 'day');
   const first = String.fromCodePoint(text.codePointAt(0) ?? 32);

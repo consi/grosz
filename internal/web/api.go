@@ -88,9 +88,10 @@ func (s *Server) handleRates(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Load yesterday's rates from DB to show past data
+	// Load past days from the DB (?days=N, 1 to 14; default yesterday only).
+	days := min(max(queryInt(r, "days", 1), 1), maxChartHistoryDays)
 	now := time.Now()
-	yesterdayMidnight := time.Date(now.Year(), now.Month(), now.Day()-1, 0, 0, 0, 0, now.Location())
+	yesterdayMidnight := time.Date(now.Year(), now.Month(), now.Day()-days, 0, 0, 0, 0, now.Location())
 	var earliest time.Time
 	if len(filtered) > 0 {
 		earliest = filtered[0].Start
@@ -112,6 +113,23 @@ func (s *Server) handleRates(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, map[string]any{"rates": filtered, "provider": s.tariff.Name()})
+}
+
+// maxChartHistoryDays is how far back the price chart may browse.
+const maxChartHistoryDays = 14
+
+// handlePlanHistory returns the windows that were planned when they started,
+// for the last ?days=N days (1 to 14).
+func (s *Server) handlePlanHistory(w http.ResponseWriter, r *http.Request) {
+	days := min(max(queryInt(r, "days", maxChartHistoryDays), 1), maxChartHistoryDays)
+	now := time.Now()
+	from := time.Date(now.Year(), now.Month(), now.Day()-days, 0, 0, 0, 0, now.Location())
+	windows, err := s.store.PlannedWindows(from, now)
+	if err != nil {
+		s.internalError(w, "failed to load plan history", err)
+		return
+	}
+	writeJSON(w, windows)
 }
 
 func (s *Server) handleGetSchedule(w http.ResponseWriter, r *http.Request) {

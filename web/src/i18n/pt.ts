@@ -88,6 +88,7 @@ const pt: Translations = {
   'price.avg': 'M\u00e9d: {value}',
   'price.max': 'M\u00e1x: {value}',
   'price.scheduled': 'Agendado',
+  'price.scheduledPast': 'Esteve agendado',
   'price.usage': 'Consumo',
   'price.chargeStart': 'In\u00edcio da carga',
   'price.chargeStop': 'Fim da carga',

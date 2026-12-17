@@ -7,7 +7,7 @@ import { CarStatus } from './CarStatus';
 import { GridStatus } from './GridStatus';
 import { PriceChart, type ChartMarker } from './PriceChart';
 import { ScheduleForm } from './ScheduleForm';
-import type { HourlyEnergy, MeterLive, Rate, StatusResponse } from '../types';
+import type { HourlyEnergy, MeterLive, PlannedWindow, Rate, StatusResponse } from '../types';
 import type { DeleteOverride, MutationResult, SaveOverride } from '../utils/schedule';
 
 export interface DashboardProps {
@@ -21,6 +21,7 @@ export interface DashboardProps {
   consumption: HourlyEnergy[];
   meterLive: MeterLive | null;
   chartMarkers: ChartMarker[];
+  planHistory: PlannedWindow[];
   timezone: string;
   scheduleRefreshing: boolean;
   onModeChange: (mode: 'off' | 'schedule' | 'force') => void;
@@ -80,6 +81,7 @@ export const Dashboard = memo(function Dashboard(props: DashboardProps) {
           schedule={status.schedule}
           consumption={props.consumption}
           markers={props.chartMarkers}
+          history={props.planHistory}
           timezone={props.timezone}
           overrides={overrides}
           onCreateOverride={props.onCreateOverride}

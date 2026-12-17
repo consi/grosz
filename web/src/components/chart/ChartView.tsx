@@ -2,7 +2,7 @@ import { useCallback, useEffect, useId, useMemo, useReducer, useState, type Keyb
 import { useTranslation } from '../../i18n';
 import { useNow } from '../../hooks/useNow';
 import { usePriceChartGestures } from '../../hooks/usePriceChartGestures';
-import type { HourlyEnergy, Rate, Schedule, ScheduleOverride, SchedulePeriod } from '../../types';
+import type { HourlyEnergy, PlannedWindow, Rate, Schedule, ScheduleOverride, SchedulePeriod } from '../../types';
 import { IconButton, Panel, cx } from '../../ui';
 import {
   buildHours, chartReducer, panBy, percentile, plotBands, presetLabel, presetWindow, resolveView,
@@ -23,6 +23,7 @@ export interface ChartViewProps {
   schedule?: Schedule;
   consumption?: HourlyEnergy[];
   markers?: ChartMarker[];
+  history?: PlannedWindow[];
   timezone: string;
   overrides: ScheduleOverride[];
   onCreateOverride: SaveOverride;
@@ -30,11 +31,12 @@ export interface ChartViewProps {
 }
 
 const NO_MARKERS: ChartMarker[] = [];
-const PRESETS: PresetId[] = ['next24', 'today', 'tomorrow', 'all'];
+const NO_HISTORY: PlannedWindow[] = [];
+const PRESETS: PresetId[] = ['next24', 'today', 'tomorrow', 'recent', 'all'];
 
 // The chart with data: owns view, pin, size and gestures.
 export function ChartView({
-  rates, schedule, consumption, markers = NO_MARKERS, timezone, overrides, onCreateOverride, onDeleteOverride,
+  rates, schedule, consumption, markers = NO_MARKERS, history = NO_HISTORY, timezone, overrides, onCreateOverride, onDeleteOverride,
 }: ChartViewProps) {
   const { t, locale } = useTranslation();
   const now = useNow(30_000);
@@ -67,7 +69,7 @@ export function ChartView({
   const total = hours.length;
   const hourIndex = useMemo(() => new Map(hours.map((h, i) => [h.startMs, i])), [hours]);
 
-  const view: View = state.view ?? { kind: 'preset', id: narrow ? 'next24' : 'all' };
+  const view: View = state.view ?? { kind: 'preset', id: narrow ? 'next24' : 'recent' };
   const requested = view.kind === 'preset' ? view.id : null;
   // A preset without data (tomorrow before publication, today after a stale refresh) shows everything.
   const activePreset = useMemo(
@@ -76,14 +78,20 @@ export function ChartView({
   );
   const zoomed = activePreset !== 'all';
   const resolved = useMemo(
-    () => resolveView(state.view ?? { kind: 'preset', id: narrow ? 'next24' : 'all' }, hours, now, timezone),
+    () => resolveView(state.view ?? { kind: 'preset', id: narrow ? 'next24' : 'recent' }, hours, now, timezone),
     [state.view, narrow, hours, now, timezone],
   );
   const win = useMemo<Win>(() => ({ start: resolved.start, span: resolved.span }), [resolved.start, resolved.span]);
   const winEnd = win.start + win.span - 1;
   const range = windowRange(hours, win);
 
-  const sortedPrices = useMemo(() => rates.map((r) => r.price).sort((a, b) => a - b), [rates]);
+  // The colour bounds describe recent prices (yesterday onwards), as they did
+  // before the chart kept two weeks: browsing history must not recolour today.
+  const sortedPrices = useMemo(() => {
+    const recent = presetWindow('recent', hours, now, timezone);
+    const from = recent ? hours.slice(recent.start, recent.start + recent.span) : hours;
+    return from.map((h) => h.price).sort((a, b) => a - b);
+  }, [hours, now, timezone]);
   const { lower, upper } = percentiles;
   const low = percentile(sortedPrices, lower / 100);
   const mid = percentile(sortedPrices, (lower + upper) / 200);
@@ -94,7 +102,19 @@ export function ChartView({
   // static layers, the table and the readout only re-render when the plan really changed.
   const periodsKey = useMemo(() => JSON.stringify(activePeriods(schedule)), [schedule]);
   const periods = useMemo(() => JSON.parse(periodsKey) as SchedulePeriod[], [periodsKey]);
-  const ranges = useMemo(() => periods.map((p) => ({ startMs: Date.parse(p.start), endMs: Date.parse(p.end) })), [periods]);
+  // The plan covers from now on; what was planned before now comes from history.
+  const ranges = useMemo(
+    () => periods.map((p) => ({ startMs: Math.max(Date.parse(p.start), now), endMs: Date.parse(p.end) })).filter((r) => r.endMs > r.startMs),
+    [periods, now],
+  );
+  const pastRanges = useMemo(
+    () => history.map((w) => ({ startMs: Date.parse(w.start), endMs: Math.min(Date.parse(w.end), now) })).filter((r) => r.endMs > r.startMs),
+    [history, now],
+  );
+  const describedPeriods = useMemo<SchedulePeriod[]>(
+    () => [...history.map((w) => ({ start: w.start, end: w.end, power: w.power, price: 0, reason: w.reason })), ...periods],
+    [history, periods],
+  );
   const bands = useMemo(
     () => plotBands(size.w, size.h, { usage: usage.maxWh > 0, compact: narrow }),
     [size.w, size.h, usage.maxWh, narrow],
@@ -185,8 +205,8 @@ export function ChartView({
   };
 
   const hourCtx = useMemo(
-    () => ({ locale, tz: timezone, usage: usage.map, periods, markers, t }),
-    [locale, timezone, usage.map, periods, markers, t],
+    () => ({ locale, tz: timezone, usage: usage.map, periods: describedPeriods, markers, t }),
+    [locale, timezone, usage.map, describedPeriods, markers, t],
   );
   // A hover left over from before a wheel zoom or pan may lie outside the new window.
   const previewIdx = preview !== null && preview >= win.start && preview <= winEnd ? preview : null;
@@ -214,6 +234,7 @@ export function ChartView({
     next24: presetLabel('next24', locale),
     today: presetLabel('today', locale),
     tomorrow: presetLabel('tomorrow', locale),
+    recent: presetLabel('recent', locale),
     all: t('price.rangeAll'),
   }), [locale, t]);
   const hasTomorrow = useMemo(() => presetWindow('tomorrow', hours, now, timezone) !== null, [hours, now, timezone]);
@@ -235,6 +256,10 @@ export function ChartView({
         <span className="seg__label">{presetLabels[id]}</span>
       </button>)}
     </div>
+    <IconButton icon="chevron-left" label={t('common.previous')} disabled={win.start <= 0}
+      onClick={() => setWindow(panBy(win, -win.span, total))} />
+    <IconButton icon="chevron-right" label={t('common.next')} disabled={winEnd >= total - 1}
+      onClick={() => setWindow(panBy(win, win.span, total))} />
     <IconButton icon="calendar-bolt" label={t('price.scheduleVisible')} disabled={allPast} onClick={openScheduling} />
   </div>;
 
@@ -246,7 +271,7 @@ export function ChartView({
       aria-valuetext={valueText} {...handlers} onKeyDown={onKeyDown}>
       {size.w > 0 && size.h > 0 && <svg className="pc-svg" width={size.w} height={size.h}
         viewBox={`0 0 ${size.w} ${size.h}`} aria-hidden="true" focusable="false">
-        <ChartStatic hours={hours} win={win} bands={bands} low={low} mid={mid} high={high} ranges={ranges}
+        <ChartStatic hours={hours} win={win} bands={bands} low={low} mid={mid} high={high} ranges={ranges} pastRanges={pastRanges}
           usage={usage} markers={markers} currentIdx={currentIdx} pastCount={pastCount} locale={locale} timezone={timezone} />
         <ChartOverlay bands={bands} win={win} nowSlot={nowSlot} preview={previewIdx} pinned={pinIdx} selection={sel} />
       </svg>}
@@ -255,7 +280,7 @@ export function ChartView({
       canNext={pinIdx !== null && pinIdx < total - 1} onStep={onStep} onClear={onUnpin} overrides={overrides} nowMs={now} timezone={timezone}
       onCreateOverride={onCreateOverride} onDeleteOverride={onDeleteOverride} />
     <ChartFooter narrow={narrow} lower={lower} upper={upper} sortedPrices={sortedPrices} onChange={setPercentiles} />
-    <ChartTable hours={hours} win={win} tz={timezone} usage={usage.map} periods={periods} markers={markers} />
+    <ChartTable hours={hours} win={win} tz={timezone} usage={usage.map} periods={describedPeriods} markers={markers} />
     {scheduling && <PeriodSheet open title={t('price.scheduleVisible')} initial={scheduling} timezone={timezone}
       onSave={(w) => onCreateOverride({ kind: 'force', ...w })} onClose={() => setScheduling(null)} />}
   </Panel>;

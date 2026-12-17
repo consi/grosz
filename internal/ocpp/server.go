@@ -416,7 +416,7 @@ func (s *Server) recordEvent(direction, chargeBox, action string, payload any) {
 		s.mu.Unlock()
 		_ = s.store.PurgeOldEvents(48 * time.Hour)
 		_ = s.store.PurgeOldSystemEvents(24 * time.Hour)
-		_ = s.store.PurgeChartMarkers(7 * 24 * time.Hour)
+		_ = s.store.PurgeChartMarkers(15 * 24 * time.Hour)
 		_ = s.store.PurgePlugHistory(60 * 24 * time.Hour)
 	} else {
 		s.mu.Unlock()

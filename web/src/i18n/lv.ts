@@ -88,6 +88,7 @@ const lv: Translations = {
   'price.avg': 'Vid: {value}',
   'price.max': 'Max: {value}',
   'price.scheduled': 'Iepl\u0101nots',
+  'price.scheduledPast': 'Bija ieplānots',
   'price.usage': 'Pat\u0113ri\u0146\u0161',
   'price.chargeStart': 'L\u0101d\u0113\u0161anas s\u0101kums',
   'price.chargeStop': 'L\u0101d\u0113\u0161anas beigas',

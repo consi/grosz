@@ -7,7 +7,7 @@ import { usePullToRefresh } from './hooks/usePullToRefresh';
 import { useRoute } from './hooks/useRoute';
 import { I18nProvider, useTranslation, browserLocale } from './i18n';
 import type { Locale, TranslationKey } from './i18n';
-import type { StatusResponse, Rate, HourlyEnergy, MeterLive } from './types';
+import type { StatusResponse, Rate, HourlyEnergy, MeterLive, PlannedWindow } from './types';
 import type { SaveOverride, DeleteOverride, MutationResult } from './utils/schedule';
 import type { LogKind, Page, Route } from './utils/route';
 import { formatRoute } from './utils/route';
@@ -22,6 +22,13 @@ const Logs = lazy(() => import('./components/Logs').then((m) => ({ default: m.Lo
 const Settings = lazy(() => import('./components/Settings').then((m) => ({ default: m.Settings })));
 
 type Mode = 'off' | 'schedule' | 'force';
+// The price chart browses two weeks back.
+const HISTORY_DAYS = 14;
+const RATES_URL = `/api/tariff/rates?days=${HISTORY_DAYS}`;
+const HOURLY_URL = `/api/meter/hourly?hours=${(HISTORY_DAYS + 1) * 24}`;
+const MARKERS_URL = `/api/chart-markers?hours=${(HISTORY_DAYS + 1) * 24}`;
+const PLAN_HISTORY_URL = `/api/schedule/history?days=${HISTORY_DAYS}`;
+const NAV_COLLAPSED_KEY = 'grosz.navCollapsed';
 interface VersionInfo { version: string; commit: string; bootId: string }
 
 const DESTINATIONS: { page: Page; labelKey: TranslationKey; icon: IconName; route: Route }[] = [
@@ -51,6 +58,7 @@ function App() {
   const [consumption, setConsumption] = useState<HourlyEnergy[]>([]);
   const [meterLive, setMeterLive] = useState<MeterLive | null>(null);
   const [chartMarkers, setChartMarkers] = useState<ChartMarker[]>([]);
+  const [planHistory, setPlanHistory] = useState<PlannedWindow[]>([]);
   const [timezone, setTimezone] = useState<string>(Intl.DateTimeFormat().resolvedOptions().timeZone);
   const [locale, setLocale] = useState<Locale>(browserLocale);
   const [chargerName, setChargerName] = useState('');
@@ -60,6 +68,13 @@ function App() {
   const [renaultTfaAutoStart, setRenaultTfaAutoStart] = useState(false);
   // Remembers which log was open last, so the Logs destination returns to it.
   const lastLog = useRef<LogKind>('system');
+  const [navCollapsed, setNavCollapsed] = useState(() => {
+    try { return localStorage.getItem(NAV_COLLAPSED_KEY) === '1'; } catch { return false; }
+  });
+  const toggleNav = useCallback(() => setNavCollapsed((c) => {
+    try { localStorage.setItem(NAV_COLLAPSED_KEY, c ? '0' : '1'); } catch { /* storage unavailable */ }
+    return !c;
+  }), []);
 
   useEffect(() => {
     setUnauthorizedHandler(() => setAuthed(false));
@@ -172,11 +187,14 @@ function App() {
   }, []);
 
   const loadDashboardData = useCallback(() => {
-    apiFetch('/api/tariff/rates').then((r) => r.json()).then((d) => setRates(d.rates || [])).catch(() => {});
-    apiFetch('/api/meter/hourly').then((r) => r.json()).then(setConsumption).catch(() => {});
+    apiFetch(RATES_URL).then((r) => r.json()).then((d) => setRates(d.rates || [])).catch(() => {});
+    apiFetch(HOURLY_URL).then((r) => r.json()).then(setConsumption).catch(() => {});
     apiFetch('/api/meter/live').then((r) => r.json()).then((d) => { if (d.timestamp) setMeterLive(d); }).catch(() => {});
-    apiFetch('/api/chart-markers?hours=72').then((r) => r.json()).then((d) => {
+    apiFetch(MARKERS_URL).then((r) => r.json()).then((d) => {
       if (Array.isArray(d)) setChartMarkers(d);
+    }).catch(() => {});
+    apiFetch(PLAN_HISTORY_URL).then((r) => r.json()).then((d) => {
+      if (Array.isArray(d)) setPlanHistory(d);
     }).catch(() => {});
   }, [apiFetch]);
 
@@ -192,7 +210,7 @@ function App() {
   useEffect(() => {
     if (!authed) return;
     const interval = setInterval(() => {
-      apiFetch('/api/meter/hourly').then((r) => r.json()).then(setConsumption).catch(() => {});
+      apiFetch(HOURLY_URL).then((r) => r.json()).then(setConsumption).catch(() => {});
     }, 60000);
     return () => clearInterval(interval);
   }, [authed, apiFetch]);
@@ -201,7 +219,8 @@ function App() {
   useEffect(() => {
     if (!authed) return;
     const interval = setInterval(() => {
-      apiFetch('/api/tariff/rates').then((r) => r.json()).then((d) => setRates(d.rates || [])).catch(() => {});
+      apiFetch(RATES_URL).then((r) => r.json()).then((d) => setRates(d.rates || [])).catch(() => {});
+      apiFetch(PLAN_HISTORY_URL).then((r) => r.json()).then((d) => { if (Array.isArray(d)) setPlanHistory(d); }).catch(() => {});
     }, 300000);
     return () => clearInterval(interval);
   }, [authed, apiFetch]);
@@ -382,9 +401,9 @@ function App() {
   return (
     <I18nProvider locale={locale}>
       <DocumentTitle />
-      <div className="app">
+      <div className={`app${navCollapsed ? ' is-nav-collapsed' : ''}`}>
         <div className="statusbar" aria-hidden="true" />
-        <Nav page={page} onNavigate={goTo} onLogout={handleLogout} versionInfo={versionInfo} />
+        <Nav page={page} onNavigate={goTo} onLogout={handleLogout} versionInfo={versionInfo} collapsed={navCollapsed} onToggle={toggleNav} />
         {(pulling || refreshing) && (
           <div
             className={`ptr${refreshing ? ' is-refreshing' : ''}`}
@@ -414,6 +433,7 @@ function App() {
                   consumption={consumption}
                   meterLive={meterLive}
                   chartMarkers={chartMarkers}
+                  planHistory={planHistory}
                   timezone={timezone}
                   scheduleRefreshing={scheduleRefreshing}
                   modeError={modeError}
@@ -458,7 +478,9 @@ function App() {
   );
 }
 
-function Nav({ page, onNavigate, onLogout, versionInfo }: {
+function Nav({ page, onNavigate, onLogout, versionInfo, collapsed, onToggle }: {
+  collapsed: boolean;
+  onToggle: () => void;
   page: Page;
   onNavigate: (route: Route) => void;
   onLogout: () => void;
@@ -467,13 +489,19 @@ function Nav({ page, onNavigate, onLogout, versionInfo }: {
   const { t } = useTranslation();
   return (
     <nav className="nav" aria-label={t('nav.menu')}>
-      <a className="nav__brand" href="#dashboard" onClick={(e) => { e.preventDefault(); onNavigate({ page: 'dashboard' }); }}>grosz</a>
+      <a className="nav__brand" href="#dashboard" aria-label="grosz" onClick={(e) => { e.preventDefault(); onNavigate({ page: 'dashboard' }); }}>
+        gr<span className="nav__brand-rest">osz</span>
+      </a>
+      <button type="button" className="nav-toggle" aria-expanded={!collapsed} aria-label={t('nav.menu')} title={t('nav.menu')} onClick={onToggle}>
+        <Icon name={collapsed ? 'chevron-right' : 'chevron-left'} size={16} />
+      </button>
       <div className="nav__items">
         {DESTINATIONS.map((d) => (
           <a
             key={d.page}
             className="nav__item"
             href={formatRoute(d.route)}
+            title={collapsed ? t(d.labelKey) : undefined}
             aria-current={page === d.page ? 'page' : undefined}
             onClick={(e) => { e.preventDefault(); onNavigate(d.route); }}
           >
@@ -489,7 +517,7 @@ function Nav({ page, onNavigate, onLogout, versionInfo }: {
             <div>{versionInfo.commit}{versionInfo.bootId ? ` · ${versionInfo.bootId.slice(0, 8)}` : ''}</div>
           </div>
         )}
-        <button type="button" className="nav__item" onClick={onLogout}>
+        <button type="button" className="nav__item" title={collapsed ? t('nav.logout') : undefined} onClick={onLogout}>
           <Icon name="logout" size={20} />
           <span className="nav__label">{t('nav.logout')}</span>
         </button>

@@ -1411,6 +1411,8 @@ func (s *Scheduler) recompute() {
 		recalcScheduleTotals(sched)
 	}
 
+	s.recordPlanHistory(sched)
+
 	key, text := skipText(mode)
 	s.mu.Lock()
 	s.current = sched
@@ -1463,6 +1465,44 @@ func (s *Scheduler) recompute() {
 	s.applyProfile("schedule", sched)
 	s.saveCurrent()
 	s.fireOnRecompute()
+}
+
+// planHistoryRetention is how long started windows are kept for the chart.
+const planHistoryRetention = 15 * 24 * time.Hour
+
+// recordPlanHistory keeps the windows the plan holds once they have started,
+// so the price chart can show what was planned on past days. A window that
+// disappears from the plan while running (deleted or blocked) ends "now".
+func (s *Scheduler) recordPlanHistory(sched *Schedule) {
+	now := timeNow()
+	var running []time.Time
+	for _, p := range sched.ActivePeriods() {
+		if p.Power <= 0 || p.Start.After(now) || !p.End.After(p.Start) {
+			continue
+		}
+		if p.End.After(now) {
+			running = append(running, p.Start)
+		}
+		created, err := s.store.RecordPlannedWindow(store.PlannedWindow{
+			Start: p.Start, End: p.End, Power: p.Power, Source: p.Source, Reason: p.Reason,
+		})
+		if err != nil {
+			s.log.Warn("failed to record planned window", "err", err)
+			continue
+		}
+		if created {
+			s.events.Info(events.ActionRecordPlanWindow,
+				map[string]any{"start": p.Start, "end": p.End, "source": p.Source, "reason": p.Reason},
+				map[string]any{"recorded": true})
+		}
+	}
+	if n, err := s.store.TrimPlannedWindows(now, running); err != nil {
+		s.log.Warn("failed to trim planned windows", "err", err)
+	} else if n > 0 {
+		s.events.Info(events.ActionRecordPlanWindow,
+			map[string]any{"at": now}, map[string]any{"trimmed": n})
+	}
+	_ = s.store.PurgePlanHistory(now.Add(-planHistoryRetention))
 }
 
 // planDigest identifies what a plan asks the charger to do.

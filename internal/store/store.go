@@ -110,6 +110,14 @@ func (s *Store) migrate() error {
 			phase3_w  REAL NOT NULL
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_phase_timestamp ON phase_readings(timestamp)`,
+		// Voltage, current and frequency history (NULL on rows from before).
+		`ALTER TABLE phase_readings ADD COLUMN phase1_v REAL`,
+		`ALTER TABLE phase_readings ADD COLUMN phase2_v REAL`,
+		`ALTER TABLE phase_readings ADD COLUMN phase3_v REAL`,
+		`ALTER TABLE phase_readings ADD COLUMN phase1_a REAL`,
+		`ALTER TABLE phase_readings ADD COLUMN phase2_a REAL`,
+		`ALTER TABLE phase_readings ADD COLUMN phase3_a REAL`,
+		`ALTER TABLE phase_readings ADD COLUMN frequency REAL`,
 
 		`CREATE TABLE IF NOT EXISTS chart_markers (
 			id        INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -189,6 +197,17 @@ func (s *Store) migrate() error {
 			CHECK(end_time > start_time)
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_overrides_window ON schedule_overrides(start_time, end_time)`,
+
+		// Windows the planner had scheduled when they started: the price
+		// chart shows them for past days.
+		`CREATE TABLE IF NOT EXISTS plan_history (
+			start_time TEXT PRIMARY KEY,
+			end_time   TEXT NOT NULL,
+			power_w    REAL NOT NULL DEFAULT 0,
+			source     TEXT NOT NULL DEFAULT '',
+			reason     TEXT NOT NULL DEFAULT ''
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_plan_history_end ON plan_history(end_time)`,
 
 		`CREATE TABLE IF NOT EXISTS web_sessions (
 			token      TEXT PRIMARY KEY,

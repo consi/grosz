@@ -88,6 +88,7 @@ const fr: Translations = {
   'price.avg': 'Moy : {value}',
   'price.max': 'Max : {value}',
   'price.scheduled': 'Planifi\u00e9',
+  'price.scheduledPast': 'Était planifié',
   'price.usage': 'Consommation',
   'price.chargeStart': 'D\u00e9but de charge',
   'price.chargeStop': 'Fin de charge',

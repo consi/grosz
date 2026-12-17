@@ -88,6 +88,7 @@ const cs: Translations = {
   'price.avg': 'Pr\u016fm.: {value}',
   'price.max': 'Max: {value}',
   'price.scheduled': 'Napl\u00e1nov\u00e1no',
+  'price.scheduledPast': 'Bylo naplánováno',
   'price.usage': 'Spot\u0159eba',
   'price.chargeStart': 'Za\u010d\u00e1tek nab\u00edjen\u00ed',
   'price.chargeStop': 'Konec nab\u00edjen\u00ed',

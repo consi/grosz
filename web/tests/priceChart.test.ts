@@ -479,3 +479,14 @@ test('niceTicks property loop: 3 to 6 ticks, nice step, covers the data and 0', 
   assert.ok(niceTicks(-1000, 1).ticks.includes(0));
   assert.ok(niceTicks(-0.001, 0).ticks.length >= 3);
 });
+
+test('recent preset starts at yesterday and runs to the end of the data', () => {
+  const start = Date.parse('2026-12-10T23:00:00Z'); // 11 Dec 00:00 in Warsaw
+  const rates = Array.from({ length: 7 * 24 }, (_, i) => ({
+    start: new Date(start + i * 3_600_000).toISOString(), end: new Date(start + (i + 1) * 3_600_000).toISOString(), price: 1,
+  }));
+  const hours = buildHours(rates, 'Europe/Warsaw');
+  const now = Date.parse('2026-12-16T09:30:00Z'); // 16 Dec: yesterday is day index 4
+  assert.deepEqual(presetWindow('recent', hours, now, 'Europe/Warsaw'), { start: 4 * 24, span: 3 * 24 });
+  assert.equal(presetWindow('recent', hours.slice(0, 24), now, 'Europe/Warsaw'), null);
+});

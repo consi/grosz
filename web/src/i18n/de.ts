@@ -88,6 +88,7 @@ const de: Translations = {
   'price.avg': 'Durchschn.: {value}',
   'price.max': 'Max: {value}',
   'price.scheduled': 'Geplant',
+  'price.scheduledPast': 'War geplant',
   'price.usage': 'Verbrauch',
   'price.chargeStart': 'Ladestart',
   'price.chargeStop': 'Ladestopp',

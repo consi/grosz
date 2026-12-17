@@ -42,17 +42,20 @@
 .nav__label { min-width: 0; }
 .app-version { font-family: var(--font-mono); font-size: var(--fs-2xs); line-height: 1.5; color: var(--text-3); user-select: text; }
 
-/* Desktop: sidebar */
+/* Desktop: sidebar. Fixed, so it never moves with the page (or its overscroll). */
 @media (min-width: 900px) {
-  .app { grid-template-columns: var(--sidebar-w) minmax(0, 1fr); }
+  .app { --nav-w: var(--sidebar-w); grid-template-columns: minmax(0, 1fr); padding-left: var(--nav-w); }
+  .app.is-nav-collapsed { --nav-w: 56px; }
   .statusbar { display: none; }
   .nav {
-    position: sticky;
-    top: 0;
+    position: fixed;
+    inset: 0 auto 0 0;
+    z-index: var(--z-nav);
     display: flex;
     flex-direction: column;
-    height: 100dvh;
+    width: var(--nav-w);
     padding: var(--space-4) 10px var(--space-3);
+    background: var(--bg);
     border-right: 1px solid var(--border);
   }
   .nav__brand {
@@ -62,25 +65,55 @@
     letter-spacing: -0.01em;
     color: var(--brand);
     text-decoration: none;
+    white-space: nowrap;
+  }
+  /* Round toggle beside the wordmark, sitting on the sidebar's edge. */
+  .nav-toggle {
+    position: absolute;
+    top: 15px;
+    right: -12px;
+    display: grid;
+    place-items: center;
+    width: 24px;
+    height: 24px;
+    color: var(--text-2);
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 50%;
   }
   .nav__items { display: flex; flex-direction: column; gap: 2px; }
   .nav__item {
     gap: 10px;
     width: 100%;
     min-height: 34px;
-    padding: 0 10px;
+    padding: 0 8px;
     font-size: var(--fs-sm);
     font-weight: 500;
     text-align: left;
+    white-space: nowrap;
     border-radius: var(--radius-1);
   }
   .nav__item[aria-current='page'] { color: var(--text); font-weight: 600; background: var(--state-press); }
   .nav__foot { display: flex; flex-direction: column; gap: var(--space-2); margin-top: auto; }
-  .nav__foot .app-version { padding: 0 10px; }
+  .nav__foot .app-version { padding: 0 8px; }
   .main { padding-top: var(--gap); min-height: 100dvh; }
   .page-foot { display: none; }
+
+  /* Collapsed: "gr" and icons only; labels stay available to assistive tech. */
+  .is-nav-collapsed .nav__brand { padding-inline: 8px; }
+  .is-nav-collapsed .nav__brand-rest,
+  .is-nav-collapsed .nav__foot .app-version { display: none; }
+  .is-nav-collapsed .nav__label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
 }
 @media (min-width: 900px) and (hover: hover) {
+  .nav-toggle:hover { color: var(--text); border-color: var(--border-strong); }
   .nav__item:hover { color: var(--text); background: var(--state-hover); }
   .nav__item[aria-current='page']:hover { background: var(--state-press); }
 }
@@ -95,7 +128,7 @@
     background: var(--surface);
     border-top: 1px solid var(--border);
   }
-  .nav__brand, .nav__foot { display: none; }
+  .nav__brand, .nav__foot, .nav-toggle { display: none; }
   .nav__items { display: flex; }
   .nav__item {
     position: relative;

@@ -17,6 +17,7 @@ interface StaticProps {
   mid: number;
   high: number;
   ranges: Range[];
+  pastRanges: Range[];
   usage: { map: Map<number, number>; maxWh: number };
   markers: ChartMarker[];
   currentIdx: number;
@@ -28,7 +29,7 @@ interface StaticProps {
 // Everything that does not follow the pointer: re-rendered only when the data,
 // the window, the size, the colour bounds or the current hour change.
 export const ChartStatic = memo(function ChartStatic({
-  hours, win, bands, low, mid, high, ranges, usage, markers, currentIdx, pastCount, locale, timezone,
+  hours, win, bands, low, mid, high, ranges, pastRanges, usage, markers, currentIdx, pastCount, locale, timezone,
 }: StaticProps) {
   const { price, events, plot, axis } = bands;
   const geom = barGeometry(win, price);
@@ -64,6 +65,10 @@ export const ChartStatic = memo(function ChartStatic({
       {scale.ticks.map((v) => <text key={v} className="pc-tick" x={price.x - 6} y={yOf(v)} dy="0.32em" textAnchor="end">{v.toFixed(decimals)}</text>)}
     </g>
     <g>
+      {scheduledBands(hours, win, pastRanges).map((b) => <g key={b.from}>
+        <rect className="pc-band-past" x={left(b.from)} y={price.y} width={(b.to - b.from + 1) * slotW} height={3} />
+        <rect className="pc-band-past" x={left(b.from)} y={events.y + events.h - 1} width={(b.to - b.from + 1) * slotW} height={1} />
+      </g>)}
       {scheduledBands(hours, win, ranges).map((b) => <g key={b.from}>
         <rect className="pc-band" x={left(b.from)} y={plot.y} width={(b.to - b.from + 1) * slotW} height={plot.h} />
         <rect className="pc-band-rule" x={left(b.from)} y={plot.y} width={(b.to - b.from + 1) * slotW} height={2} />

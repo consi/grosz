@@ -5,7 +5,7 @@ html {
   -webkit-text-size-adjust: 100%;
   text-size-adjust: 100%;
   scrollbar-gutter: stable;
-  overscroll-behavior-y: contain;
+  overscroll-behavior-y: none;
   /* No double-tap zoom on controls; pinch zoom stays available in the browser. */
   touch-action: manipulation;
 }
@@ -63,15 +63,25 @@ table { border-collapse: collapse; }
 :where(input, textarea)::placeholder { color: var(--text-3); opacity: 1; }
 :where(input[type='number']) { font-variant-numeric: tabular-nums; }
 
-/* Native date and time inputs ignore width on iOS unless their appearance is reset. */
+/* Native date and time inputs. iOS ignores width unless the appearance is
+   reset, and then pins the value to the top of a min-height box: so the height
+   comes from padding around one line of text, which centres on every engine. */
 :where(input[type='date'], input[type='time'], input[type='datetime-local']) {
   -webkit-appearance: none;
   appearance: none;
   display: block;
   width: 100%;
+  min-height: 0;
+  padding-block: calc((var(--control-h) - 1.25em - 2px) / 2);
+  line-height: 1.25;
   text-align: left;
 }
-:where(input[type='date'], input[type='time'], input[type='datetime-local'])::-webkit-date-and-time-value { text-align: left; margin: 0; }
+:where(input[type='date'], input[type='time'], input[type='datetime-local'])::-webkit-date-and-time-value {
+  min-height: 1.25em;
+  margin: 0;
+  text-align: left;
+}
+:where(input[type='date'], input[type='time'], input[type='datetime-local'])::-webkit-datetime-edit { padding: 0; line-height: 1.25; }
 
 :where(select) {
   -webkit-appearance: none;

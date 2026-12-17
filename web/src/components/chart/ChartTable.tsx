@@ -13,7 +13,8 @@ interface Props extends Omit<HourContext, 't' | 'locale'> {
 export const ChartTable = memo(function ChartTable({ hours, win, ...ctx }: Props) {
   const { t, locale } = useTranslation();
   const rows = hours.slice(win.start, win.start + win.span).map((h) => ({ h, info: describeHour(h, { ...ctx, locale, t }) }));
-  return <table className="sr-only">
+  // A table ignores height and overflow, so the visually hidden box must be a wrapper.
+  return <div className="sr-only"><table>
     <caption>{t('price.heading')}</caption>
     <thead>
       <tr>
@@ -33,5 +34,5 @@ export const ChartTable = memo(function ChartTable({ hours, win, ...ctx }: Props
         <td>{info.scheduled === null ? DASH : info.scheduled || t('price.scheduled')}</td>
       </tr>)}
     </tbody>
-  </table>;
+  </table></div>;
 });

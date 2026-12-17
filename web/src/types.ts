@@ -57,6 +57,15 @@ export interface Schedule {
   needKwh?: number;
 }
 
+// A window that was planned when it started (GET /api/schedule/history).
+export interface PlannedWindow {
+  start: string;
+  end: string;
+  power: number;
+  source?: string;
+  reason?: PeriodReason;
+}
+
 export interface ScheduleOverride {
   id: number;
   kind: 'force' | 'block';

@@ -86,6 +86,7 @@ const en = {
   'price.avg': 'Avg: {value}',
   'price.max': 'Max: {value}',
   'price.scheduled': 'Scheduled',
+  'price.scheduledPast': 'Was scheduled',
   'price.usage': 'Usage',
   'price.chargeStart': 'Charge start',
   'price.chargeStop': 'Charge stop',

@@ -59,6 +59,8 @@
 .pc-xdate { fill: var(--text); font-weight: 500; }
 .pc-band { fill: var(--chart-band); }
 .pc-band-rule { fill: var(--border-strong); }
+/* A window that was planned in the past: a bracket over its hours, no fill. */
+.pc-band-past { fill: var(--text-2); }
 .pc-bar { transition: opacity var(--dur-1) var(--ease); }
 .pc-bar.is-past { opacity: 0.55; }
 .pc-bar-now { fill: none; stroke: var(--chart-now); stroke-width: 1.5; }
@@ -159,6 +161,7 @@
 .pc-legend__mark { flex: none; }
 .pc-swatch { display: inline-block; flex: none; height: 12px; }
 .pc-swatch--band { width: 14px; background: var(--chart-band); border-top: 2px solid var(--border-strong); }
+.pc-swatch--past { width: 14px; height: 3px; align-self: flex-start; background: var(--text-2); }
 .pc-swatch--usage { width: 6px; background: var(--series-usage); }
 
 @media (pointer: coarse) {

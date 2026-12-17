@@ -113,6 +113,7 @@ func New(ocppSrv *ocpp.Server, st *store.Store, tp tariff.Provider, sched *sched
 	mux.HandleFunc("DELETE /api/schedule", s.requireAuth(s.handleDeleteSchedule))
 	mux.HandleFunc("DELETE /api/schedule/{date}", s.requireAuth(s.handleCancelSlot))
 	mux.HandleFunc("POST /api/schedule/{date}/restore", s.requireAuth(s.handleRestoreSlot))
+	mux.HandleFunc("GET /api/schedule/history", s.requireAuth(s.handlePlanHistory))
 	mux.HandleFunc("GET /api/schedule/overrides", s.requireAuth(s.handleListOverrides))
 	mux.HandleFunc("POST /api/schedule/overrides", s.requireAuth(s.handleCreateOverride))
 	mux.HandleFunc("PUT /api/schedule/overrides/{id}", s.requireAuth(s.handleCreateOverride))

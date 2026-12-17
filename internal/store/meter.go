@@ -137,14 +137,24 @@ type PhaseReading struct {
 	Phase1W   float64   `json:"phase1W"`
 	Phase2W   float64   `json:"phase2W"`
 	Phase3W   float64   `json:"phase3W"`
+	// Volts, amps (one per phase) and Hz. Absent on rows stored before these
+	// were recorded.
+	Volts     []float64 `json:"volts,omitempty"`
+	Amps      []float64 `json:"amps,omitempty"`
+	Frequency float64   `json:"frequency,omitempty"`
 }
 
 // InsertPhaseReading stores per-phase power readings.
 func (s *Store) InsertPhaseReading(r PhaseReading) error {
 	_, err := s.db.Exec(
-		`INSERT INTO phase_readings (timestamp, phase1_w, phase2_w, phase3_w) VALUES (?, ?, ?, ?)`,
+		`INSERT INTO phase_readings (timestamp, phase1_w, phase2_w, phase3_w,
+			phase1_v, phase2_v, phase3_v, phase1_a, phase2_a, phase3_a, frequency)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		r.Timestamp.UTC().Format(time.RFC3339),
 		r.Phase1W, r.Phase2W, r.Phase3W,
+		nth(r.Volts, 0), nth(r.Volts, 1), nth(r.Volts, 2),
+		nth(r.Amps, 0), nth(r.Amps, 1), nth(r.Amps, 2),
+		sql.NullFloat64{Float64: r.Frequency, Valid: r.Frequency > 0},
 	)
 	if err != nil {
 		return fmt.Errorf("insert phase reading: %w", err)
@@ -152,11 +162,21 @@ func (s *Store) InsertPhaseReading(r PhaseReading) error {
 	return nil
 }
 
+// nth is the i-th value, or NULL when the reading does not carry three of them.
+func nth(v []float64, i int) sql.NullFloat64 {
+	if len(v) < 3 {
+		return sql.NullFloat64{}
+	}
+	return sql.NullFloat64{Float64: v[i], Valid: true}
+}
+
 // RecentPhaseReadings returns phase readings for the last N minutes.
 func (s *Store) RecentPhaseReadings(minutes int) ([]PhaseReading, error) {
 	since := time.Now().Add(-time.Duration(minutes) * time.Minute).UTC().Format(time.RFC3339)
 	rows, err := s.db.Query(
-		`SELECT timestamp, phase1_w, phase2_w, phase3_w FROM phase_readings WHERE timestamp >= ? ORDER BY timestamp ASC`,
+		`SELECT timestamp, phase1_w, phase2_w, phase3_w,
+			phase1_v, phase2_v, phase3_v, phase1_a, phase2_a, phase3_a, frequency
+		 FROM phase_readings WHERE timestamp >= ? ORDER BY timestamp ASC`,
 		since,
 	)
 	if err != nil {
@@ -168,9 +188,19 @@ func (s *Store) RecentPhaseReadings(minutes int) ([]PhaseReading, error) {
 	for rows.Next() {
 		var r PhaseReading
 		var ts string
-		if err := rows.Scan(&ts, &r.Phase1W, &r.Phase2W, &r.Phase3W); err != nil {
+		var v, a [3]sql.NullFloat64
+		var freq sql.NullFloat64
+		if err := rows.Scan(&ts, &r.Phase1W, &r.Phase2W, &r.Phase3W,
+			&v[0], &v[1], &v[2], &a[0], &a[1], &a[2], &freq); err != nil {
 			return nil, fmt.Errorf("scan phase reading: %w", err)
 		}
+		if v[0].Valid && v[1].Valid && v[2].Valid {
+			r.Volts = []float64{v[0].Float64, v[1].Float64, v[2].Float64}
+		}
+		if a[0].Valid && a[1].Valid && a[2].Valid {
+			r.Amps = []float64{a[0].Float64, a[1].Float64, a[2].Float64}
+		}
+		r.Frequency = freq.Float64
 		r.Timestamp, _ = time.Parse(time.RFC3339, ts)
 		result = append(result, r)
 	}
